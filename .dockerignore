@@ -1,0 +1,13 @@
+.git
+.github
+.gitignore
+.DS_Store
+.env
+.env.*
+config.local.*
+README.md
+AGENTS.md
+feedback.md
+docs/
+bin/
+dist/

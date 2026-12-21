@@ -1,0 +1,85 @@
+package domain
+
+import (
+	"context"
+	"errors"
+)
+
+var (
+	ErrNotImplemented = errors.New("not implemented")
+	ErrInvalidConfig  = errors.New("invalid configuration")
+)
+
+type ImageProcessor interface {
+	Probe(ctx context.Context, src []byte) (ImageMeta, error)
+	Transform(ctx context.Context, src []byte, spec VariantSpec) (EncodedVariant, error)
+	Ready(ctx context.Context) error
+}
+
+type StorageUploader interface {
+	Upload(ctx context.Context, obj UploadObject) error
+	DeleteBatch(ctx context.Context, bucket string, keys []string) error
+}
+
+type ConfigStore interface {
+	ResolveAppByKeyHash(hash [32]byte) (AppConfig, bool)
+	GetPreset(appID, presetName string) (PresetConfig, bool)
+}
+
+type AppConfig struct {
+	ID           string                  `yaml:"-"`
+	APIKeyHashes []string                `yaml:"api_key_hashes"`
+	Storage      StorageConfig           `yaml:"storage"`
+	RateLimit    RateLimitConfig         `yaml:"rate_limit"`
+	Presets      map[string]PresetConfig `yaml:"presets"`
+}
+
+type StorageConfig struct {
+	Bucket        string `yaml:"bucket"`
+	Prefix        string `yaml:"prefix"`
+	PublicBaseURL string `yaml:"public_base_url"`
+}
+
+type RateLimitConfig struct {
+	RequestsPerMinute int `yaml:"requests_per_minute"`
+	Burst             int `yaml:"burst"`
+}
+
+type PresetConfig struct {
+	KeepOriginal bool          `yaml:"keep_original"`
+	Variants     []VariantSpec `yaml:"variants"`
+}
+
+type VariantSpec struct {
+	Name          string `yaml:"name"`
+	Width         int    `yaml:"width"`
+	Height        int    `yaml:"height"`
+	Fit           string `yaml:"fit"`
+	Gravity       string `yaml:"gravity"`
+	Format        string `yaml:"format"`
+	Quality       int    `yaml:"quality"`
+	StripMetadata *bool  `yaml:"strip_metadata"`
+}
+
+type ImageMeta struct {
+	Format string
+	Width  int
+	Height int
+}
+
+type EncodedVariant struct {
+	Name      string
+	Format    string
+	Width     int
+	Height    int
+	Data      []byte
+	SizeBytes int
+}
+
+type UploadObject struct {
+	Bucket       string
+	Key          string
+	Data         []byte
+	ContentType  string
+	CacheControl string
+}
