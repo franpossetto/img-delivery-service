@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/franciscopossetto/img-delivery-service/internal/domain"
+	"github.com/franpossetto/img-delivery-service/internal/domain"
 	"gopkg.in/yaml.v3"
 )
 
@@ -88,6 +88,7 @@ func ParseStore(raw []byte) (*Store, error) {
 	}
 
 	store := &Store{apps: make(map[string]domain.AppConfig, len(doc.Apps))}
+	seenHashes := make(map[[32]byte]string)
 	for appID, app := range doc.Apps {
 		if !segmentRe.MatchString(appID) {
 			return nil, fmt.Errorf("%w: invalid app id %q", domain.ErrInvalidConfig, appID)
@@ -99,9 +100,10 @@ func ParseStore(raw []byte) (*Store, error) {
 			return nil, fmt.Errorf("%w: app %q: %v", domain.ErrInvalidConfig, appID, err)
 		}
 		for _, h := range hashes {
-			if _, exists := store.ResolveAppByKeyHash(h); exists {
-				return nil, fmt.Errorf("%w: duplicate api_key_hash in app %q", domain.ErrInvalidConfig, appID)
+			if prevApp, exists := seenHashes[h]; exists {
+				return nil, fmt.Errorf("%w: duplicate api_key_hash in app %q (already used by %q)", domain.ErrInvalidConfig, appID, prevApp)
 			}
+			seenHashes[h] = appID
 			store.keys = append(store.keys, keyEntry{hash: h, appID: appID})
 		}
 		store.apps[appID] = app

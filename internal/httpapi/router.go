@@ -4,20 +4,72 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
-	"github.com/franciscopossetto/img-delivery-service/internal/domain"
+	"github.com/franpossetto/img-delivery-service/internal/domain"
+	"github.com/franpossetto/img-delivery-service/internal/pipeline"
+	"golang.org/x/time/rate"
 )
 
-type Server struct {
-	proc   domain.ImageProcessor
-	logger *slog.Logger
+const (
+	defaultMaxConcurrentJobs = 3
+	defaultMaxQueueWait      = 5 * time.Second
+	defaultProcessingTimeout = 30 * time.Second
+)
+
+// Dependencies groups the collaborators required by the HTTP router.
+type Dependencies struct {
+	Processor         domain.ImageProcessor
+	ConfigStore       domain.ConfigStore
+	Pipeline          *pipeline.Service
+	Logger            *slog.Logger
+	MaxConcurrentJobs int
+	MaxQueueWait      time.Duration
 }
 
-func NewRouter(proc domain.ImageProcessor, logger *slog.Logger) http.Handler {
-	s := &Server{proc: proc, logger: logger}
+// Server handles HTTP requests for health probes and image uploads.
+type Server struct {
+	proc         domain.ImageProcessor
+	cfgStore     domain.ConfigStore
+	pipeline     *pipeline.Service
+	logger       *slog.Logger
+	sem          chan struct{}
+	maxQueueWait time.Duration
+
+	limitersMu sync.Mutex
+	limiters   map[string]*rate.Limiter
+}
+
+// NewRouter builds the net/http handler for all V1 routes.
+func NewRouter(deps Dependencies) http.Handler {
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	maxJobs := deps.MaxConcurrentJobs
+	if maxJobs <= 0 {
+		maxJobs = defaultMaxConcurrentJobs
+	}
+	queueWait := deps.MaxQueueWait
+	if queueWait <= 0 {
+		queueWait = defaultMaxQueueWait
+	}
+
+	s := &Server{
+		proc:         deps.Processor,
+		cfgStore:     deps.ConfigStore,
+		pipeline:     deps.Pipeline,
+		logger:       logger,
+		sem:          make(chan struct{}, maxJobs),
+		maxQueueWait: queueWait,
+		limiters:     make(map[string]*rate.Limiter),
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	mux.HandleFunc("POST /v1/images", s.handleUpload)
 	return mux
 }
 

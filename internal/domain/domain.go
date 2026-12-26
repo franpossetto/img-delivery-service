@@ -5,9 +5,19 @@ import (
 	"errors"
 )
 
+const (
+	MaxUploadBytes        = 20 << 20   // 20 MB hard upload limit
+	MaxImagePixels        = 25_000_000 // 25 MP pre-decode pixel limit
+	CacheControlImmutable = "public, max-age=31536000, immutable"
+)
+
 var (
-	ErrNotImplemented = errors.New("not implemented")
-	ErrInvalidConfig  = errors.New("invalid configuration")
+	ErrNotImplemented       = errors.New("not implemented")
+	ErrInvalidConfig        = errors.New("invalid configuration")
+	ErrPayloadTooLarge      = errors.New("payload too large")
+	ErrUnsupportedMediaType = errors.New("unsupported media type")
+	ErrUnprocessableImage   = errors.New("unprocessable image")
+	ErrStorageUpload        = errors.New("storage upload failed")
 )
 
 type ImageProcessor interface {

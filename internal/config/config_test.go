@@ -5,9 +5,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"testing"
+	"time"
 
-	"github.com/franciscopossetto/img-delivery-service/internal/config"
-	"github.com/franciscopossetto/img-delivery-service/internal/domain"
+	"github.com/franpossetto/img-delivery-service/internal/config"
+	"github.com/franpossetto/img-delivery-service/internal/domain"
 )
 
 const testYAML = `
@@ -73,6 +74,64 @@ apps:
           - { name: "v8", width: 10, format: "webp" }
           - { name: "v9", width: 10, format: "webp" }
 `, wantErr: true},
+		{name: "invalid app id", input: `
+apps:
+  "../bad":
+    api_key_hashes: ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+    storage: { bucket: "b", prefix: "app-a" }
+    presets:
+      p: { variants: [{ name: "v", width: 100, format: "webp" }] }
+`, wantErr: true},
+		{name: "invalid storage prefix", input: `
+apps:
+  app-a:
+    api_key_hashes: ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+    storage: { bucket: "b", prefix: "app-a/../escape" }
+    presets:
+      p: { variants: [{ name: "v", width: 100, format: "webp" }] }
+`, wantErr: true},
+		{name: "duplicate api key hash", input: `
+apps:
+  app-a:
+    api_key_hashes:
+      - "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+      - "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    storage: { bucket: "b", prefix: "app-a" }
+    presets:
+      p: { variants: [{ name: "v", width: 100, format: "webp" }] }
+`, wantErr: true},
+		{name: "invalid variant format", input: `
+apps:
+  app-a:
+    api_key_hashes: ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+    storage: { bucket: "b", prefix: "app-a" }
+    presets:
+      p: { variants: [{ name: "v", width: 100, format: "tiff" }] }
+`, wantErr: true},
+		{name: "invalid variant fit", input: `
+apps:
+  app-a:
+    api_key_hashes: ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+    storage: { bucket: "b", prefix: "app-a" }
+    presets:
+      p: { variants: [{ name: "v", width: 100, fit: "stretch", format: "webp" }] }
+`, wantErr: true},
+		{name: "missing dimensions", input: `
+apps:
+  app-a:
+    api_key_hashes: ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+    storage: { bucket: "b", prefix: "app-a" }
+    presets:
+      p: { variants: [{ name: "v", format: "webp" }] }
+`, wantErr: true},
+		{name: "quality out of range", input: `
+apps:
+  app-a:
+    api_key_hashes: ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+    storage: { bucket: "b", prefix: "app-a" }
+    presets:
+      p: { variants: [{ name: "v", width: 100, format: "webp", quality: 101 }] }
+`, wantErr: true},
 	}
 
 	for _, tc := range tests {
@@ -96,5 +155,42 @@ apps:
 				t.Fatalf("expected cover preset with 1 variant, got ok=%v", ok)
 			}
 		})
+	}
+}
+
+func TestLoadRuntimeFromEnv(t *testing.T) {
+	t.Setenv("PORT", "9090")
+	t.Setenv("LOG_LEVEL", "DEBUG")
+	t.Setenv("VIPS_CONCURRENCY", "4")
+	t.Setenv("MAX_CONCURRENT_JOBS", "2")
+	t.Setenv("MAX_QUEUE_WAIT", "3s")
+
+	cfg, err := config.LoadRuntimeFromEnv()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Port != "9090" || cfg.LogLevel != "debug" || cfg.VipsConcurrency != 4 || cfg.MaxConcurrentJobs != 2 || cfg.MaxQueueWait != 3*time.Second {
+		t.Fatalf("unexpected runtime config: %+v", cfg)
+	}
+
+	t.Setenv("MAX_CONCURRENT_JOBS", "0")
+	if _, err := config.LoadRuntimeFromEnv(); !errors.Is(err, domain.ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for non-positive MAX_CONCURRENT_JOBS, got %v", err)
+	}
+}
+
+func TestLoadStoreFromEnv(t *testing.T) {
+	t.Setenv("APP_CONFIG", "")
+	if _, err := config.LoadStoreFromEnv(); !errors.Is(err, domain.ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for empty APP_CONFIG, got %v", err)
+	}
+
+	t.Setenv("APP_CONFIG", testYAML)
+	store, err := config.LoadStoreFromEnv()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := store.GetPreset("app-a", "cover"); !ok {
+		t.Fatal("expected app-a cover preset")
 	}
 }

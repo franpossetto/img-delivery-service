@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.24-bookworm AS builder
+FROM golang:1.24-trixie AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libvips-dev \
+    libheif-plugin-aomenc \
+    libheif-plugin-dav1d \
     pkg-config \
     gcc \
     && rm -rf /var/lib/apt/lists/*
@@ -17,10 +19,12 @@ COPY . .
 
 RUN CGO_ENABLED=1 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libvips42 \
+    libheif-plugin-aomenc \
+    libheif-plugin-dav1d \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser

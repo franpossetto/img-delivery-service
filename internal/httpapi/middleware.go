@@ -1,0 +1,105 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/franpossetto/img-delivery-service/internal/domain"
+	"github.com/google/uuid"
+	"golang.org/x/time/rate"
+)
+
+type errorEnvelope struct {
+	Error apiError `json:"error"`
+}
+
+type apiError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	RequestID string `json:"request_id"`
+}
+
+func writeError(w http.ResponseWriter, status int, code, message, requestID string) {
+	writeJSON(w, status, errorEnvelope{
+		Error: apiError{
+			Code:      code,
+			Message:   message,
+			RequestID: requestID,
+		},
+	})
+}
+
+func resolveRequestID(r *http.Request, w http.ResponseWriter) string {
+	reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+	if reqID == "" || len(reqID) > 128 || strings.ContainsAny(reqID, "\r\n\x00") {
+		reqID = newUUIDv7()
+	}
+	w.Header().Set("X-Request-ID", reqID)
+	return reqID
+}
+
+func newUUIDv7() string {
+	if id, err := uuid.NewV7(); err == nil {
+		return id.String()
+	}
+	return uuid.NewString()
+}
+
+func (s *Server) authenticate(r *http.Request) (domain.AppConfig, bool) {
+	if s.cfgStore == nil {
+		return domain.AppConfig{}, false
+	}
+	authz := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authz) < 8 || !strings.EqualFold(authz[:7], "Bearer ") {
+		return domain.AppConfig{}, false
+	}
+	token := strings.TrimSpace(authz[7:])
+	if token == "" {
+		return domain.AppConfig{}, false
+	}
+
+	sum := sha256.Sum256([]byte(token))
+	return s.cfgStore.ResolveAppByKeyHash(sum)
+}
+
+func (s *Server) allowRate(app domain.AppConfig) bool {
+	rpm := app.RateLimit.RequestsPerMinute
+	if rpm <= 0 {
+		return true
+	}
+	burst := app.RateLimit.Burst
+	if burst <= 0 {
+		burst = 1
+	}
+
+	s.limitersMu.Lock()
+	lim, ok := s.limiters[app.ID]
+	if !ok {
+		lim = rate.NewLimiter(rate.Limit(float64(rpm)/60.0), burst)
+		s.limiters[app.ID] = lim
+	}
+	s.limitersMu.Unlock()
+
+	return lim.Allow()
+}
+
+func (s *Server) acquireSlot(ctx context.Context) (bool, error) {
+	timer := time.NewTimer(s.maxQueueWait)
+	defer timer.Stop()
+
+	select {
+	case s.sem <- struct{}{}:
+		return true, nil
+	case <-timer.C:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func (s *Server) releaseSlot() {
+	<-s.sem
+}

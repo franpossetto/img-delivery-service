@@ -10,8 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/franciscopossetto/img-delivery-service/internal/domain"
-	"github.com/franciscopossetto/img-delivery-service/internal/httpapi"
+	"github.com/franpossetto/img-delivery-service/internal/domain"
+	"github.com/franpossetto/img-delivery-service/internal/httpapi"
 )
 
 type mockProcessor struct {
@@ -72,7 +72,10 @@ func TestHealthAndReadyProbes(t *testing.T) {
 			req := httptest.NewRequest(tc.method, tc.path, nil)
 			rec := httptest.NewRecorder()
 
-			httpapi.NewRouter(tc.proc, logger).ServeHTTP(rec, req)
+			httpapi.NewRouter(httpapi.Dependencies{
+				Processor: tc.proc,
+				Logger:    logger,
+			}).ServeHTTP(rec, req)
 
 			if rec.Code != tc.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tc.wantStatus)
