@@ -61,14 +61,14 @@ type PresetConfig struct {
 }
 
 type VariantSpec struct {
-	Name          string `yaml:"name"`
-	Width         int    `yaml:"width"`
-	Height        int    `yaml:"height"`
-	Fit           string `yaml:"fit"`
-	Gravity       string `yaml:"gravity"`
-	Format        string `yaml:"format"`
-	Quality       int    `yaml:"quality"`
-	StripMetadata *bool  `yaml:"strip_metadata"`
+	Name          string `yaml:"name" json:"name"`
+	Width         int    `yaml:"width" json:"width"`
+	Height        int    `yaml:"height" json:"height"`
+	Fit           string `yaml:"fit" json:"fit"`
+	Gravity       string `yaml:"gravity" json:"gravity"`
+	Format        string `yaml:"format" json:"format"`
+	Quality       int    `yaml:"quality" json:"quality"`
+	StripMetadata *bool  `yaml:"strip_metadata" json:"strip_metadata"`
 }
 
 type ImageMeta struct {

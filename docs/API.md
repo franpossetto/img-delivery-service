@@ -24,7 +24,10 @@ Validates an uploaded image, generates all variants defined in the app's `preset
 | Field | Type | Required | Validation Rules |
 | :--- | :--- | :---: | :--- |
 | `file` | binary | Yes | `JPEG`, `PNG`, `WebP`, `AVIF`, or static `GIF` (verified by magic bytes). Max **20 MB**, max **25 MP**. |
-| `preset` | string | Yes | Must match a preset configured for the authenticated app. |
+| `preset` | string | Conditional | Must match a preset configured for the authenticated app. Mutually exclusive with `variants` and single-variant fields. |
+| `variants` | string (JSON) | Conditional | JSON array of 1–8 variant objects (`name`, `format`, `width`, `height`, `fit`, `gravity`, `quality`, `strip_metadata`). |
+| `format` | string | Conditional | Single-variant shortcut (`webp`, `avif`, `jpeg`, `png`). Optional fields: `name` (default `image`), `width`, `height` (`0..10000`), `fit` (`cover`, `contain`, `inside`), `gravity` (`center`, `smart`), `quality` (`0..100`), `strip_metadata` (`true`/`false`). |
+| `keep_original` | string | No | `"true"` or `"false"` (default `"false"`). Works with `variants`, `format`, or standalone. |
 | `asset_id` | string | No | Regex: `^[a-zA-Z0-9_-]{1,64}$`. Auto-generated UUIDv7 if omitted. |
 | `path_prefix` | string | No | Optional relative sub-path (e.g. `catalog/42`). Segments must match `^[a-zA-Z0-9_-]+$` separated by `/`. No `..`, no leading/trailing `/`. |
 

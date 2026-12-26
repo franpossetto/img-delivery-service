@@ -52,16 +52,27 @@ type mockUploader struct {
 	mu          sync.Mutex
 	uploaded    map[string]domain.UploadObject
 	failKey     string
+	waitForKey  string
 	deletedKeys []string
 	deleteCalls int
 }
 
-func (m *mockUploader) Upload(_ context.Context, obj domain.UploadObject) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *mockUploader) Upload(ctx context.Context, obj domain.UploadObject) error {
 	if m.failKey != "" && obj.Key == m.failKey {
+		if m.waitForKey != "" {
+			for {
+				m.mu.Lock()
+				_, ready := m.uploaded[m.waitForKey]
+				m.mu.Unlock()
+				if ready || ctx.Err() != nil {
+					break
+				}
+			}
+		}
 		return errors.New("simulated s3 failure")
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.uploaded == nil {
 		m.uploaded = make(map[string]domain.UploadObject)
 	}
@@ -133,7 +144,8 @@ func TestPipelineProcessSuccess(t *testing.T) {
 func TestPipelineRollbackOnPartialUploadFailure(t *testing.T) {
 	proc := &mockProcessor{}
 	store := &mockUploader{
-		failKey: "app-a/asset-1/hero.avif",
+		failKey:    "app-a/asset-1/hero.avif",
+		waitForKey: "app-a/asset-1/thumb.webp",
 	}
 	svc := pipeline.New(proc, store)
 

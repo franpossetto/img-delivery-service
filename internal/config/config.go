@@ -16,7 +16,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const maxVariantsPerPreset = 8
+const (
+	maxVariantsPerPreset = 8
+	maxVariantDimension  = 10_000
+)
 
 var (
 	segmentRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -164,9 +167,6 @@ func validateApp(app *domain.AppConfig) ([][32]byte, error) {
 	if !segmentRe.MatchString(app.Storage.Prefix) {
 		return nil, fmt.Errorf("storage.prefix %q must match %s", app.Storage.Prefix, segmentRe.String())
 	}
-	if len(app.Presets) == 0 {
-		return nil, fmt.Errorf("presets must not be empty")
-	}
 
 	for name, preset := range app.Presets {
 		if !segmentRe.MatchString(name) {
@@ -180,11 +180,20 @@ func validateApp(app *domain.AppConfig) ([][32]byte, error) {
 }
 
 func validatePreset(p domain.PresetConfig) error {
-	if len(p.Variants) == 0 || len(p.Variants) > maxVariantsPerPreset {
+	return validateVariants(p.Variants, true)
+}
+
+// ValidateDynamicVariants validates request-supplied variant specs.
+func ValidateDynamicVariants(variants []domain.VariantSpec) error {
+	return validateVariants(variants, false)
+}
+
+func validateVariants(variants []domain.VariantSpec, requireDims bool) error {
+	if len(variants) == 0 || len(variants) > maxVariantsPerPreset {
 		return fmt.Errorf("variants count must be between 1 and %d", maxVariantsPerPreset)
 	}
-	seen := make(map[string]struct{}, len(p.Variants))
-	for _, v := range p.Variants {
+	seen := make(map[string]struct{}, len(variants))
+	for _, v := range variants {
 		if !segmentRe.MatchString(v.Name) {
 			return fmt.Errorf("invalid variant name %q", v.Name)
 		}
@@ -193,7 +202,10 @@ func validatePreset(p domain.PresetConfig) error {
 		}
 		seen[v.Name] = struct{}{}
 
-		if v.Width <= 0 && v.Height <= 0 {
+		if v.Width < 0 || v.Height < 0 || v.Width > maxVariantDimension || v.Height > maxVariantDimension {
+			return fmt.Errorf("variant %q dimensions must be 0..%d", v.Name, maxVariantDimension)
+		}
+		if requireDims && v.Width <= 0 && v.Height <= 0 {
 			return fmt.Errorf("variant %q requires width or height > 0", v.Name)
 		}
 		if !slices.Contains(validFits, v.Fit) {

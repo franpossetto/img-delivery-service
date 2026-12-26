@@ -158,6 +158,21 @@ apps:
 	}
 }
 
+func TestParseStoreWithoutPresets(t *testing.T) {
+	store, err := config.ParseStore([]byte(`
+apps:
+  app-a:
+    api_key_hashes: ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
+    storage: { bucket: "b", prefix: "app-a" }
+`))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, ok := store.GetPreset("app-a", "cover"); ok {
+		t.Fatal("expected no cover preset")
+	}
+}
+
 func TestLoadRuntimeFromEnv(t *testing.T) {
 	t.Setenv("PORT", "9090")
 	t.Setenv("LOG_LEVEL", "DEBUG")

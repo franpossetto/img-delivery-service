@@ -127,21 +127,33 @@ func (p *Processor) Transform(ctx context.Context, src []byte, spec domain.Varia
 		}, nil
 	}
 
-	targetW, targetH, crop, err := resolveThumbnailParams(spec)
-	if err != nil {
-		return domain.EncodedVariant{}, err
-	}
+	var img *vips.Image
+	if spec.Width <= 0 && spec.Height <= 0 {
+		img, err = vips.NewImageFromBuffer(src, nil)
+		if err != nil {
+			return domain.EncodedVariant{}, fmt.Errorf("%w: transform %q: %v", domain.ErrUnprocessableImage, spec.Name, err)
+		}
+		defer img.Close()
+		if err := img.Autorot(nil); err != nil {
+			return domain.EncodedVariant{}, fmt.Errorf("%w: autorot %q: %v", domain.ErrUnprocessableImage, spec.Name, err)
+		}
+	} else {
+		targetW, targetH, crop, err := resolveThumbnailParams(spec)
+		if err != nil {
+			return domain.EncodedVariant{}, err
+		}
 
-	// NewThumbnailBuffer applies EXIF auto-orientation and JPEG/WebP shrink-on-load.
-	img, err := vips.NewThumbnailBuffer(src, targetW, &vips.ThumbnailBufferOptions{
-		Height: targetH,
-		Size:   vips.SizeDown,
-		Crop:   crop,
-	})
-	if err != nil {
-		return domain.EncodedVariant{}, fmt.Errorf("%w: transform %q: %v", domain.ErrUnprocessableImage, spec.Name, err)
+		// NewThumbnailBuffer applies EXIF auto-orientation and JPEG/WebP shrink-on-load.
+		img, err = vips.NewThumbnailBuffer(src, targetW, &vips.ThumbnailBufferOptions{
+			Height: targetH,
+			Size:   vips.SizeDown,
+			Crop:   crop,
+		})
+		if err != nil {
+			return domain.EncodedVariant{}, fmt.Errorf("%w: transform %q: %v", domain.ErrUnprocessableImage, spec.Name, err)
+		}
+		defer img.Close()
 	}
-	defer img.Close()
 
 	if err := ctx.Err(); err != nil {
 		return domain.EncodedVariant{}, err
