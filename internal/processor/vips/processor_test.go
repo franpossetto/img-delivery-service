@@ -15,6 +15,7 @@ import (
 )
 
 func boolPtr(b bool) *bool { return &b }
+func intPtr(i int) *int    { return &i }
 
 func makeTestImage(t testing.TB, w, h int, format string) []byte {
 	t.Helper()
@@ -208,7 +209,7 @@ func TestTransformVariantsAndOptions(t *testing.T) {
 			spec:    domain.VariantSpec{Name: "fit", Width: 600, Height: 600, Fit: "contain", Format: "png", StripMetadata: boolPtr(true)},
 			wantFmt: "png",
 			wantW:   600,
-			wantH:   400,
+			wantH:   600,
 		},
 		{
 			name:    "no_upscale_guard",
@@ -216,6 +217,13 @@ func TestTransformVariantsAndOptions(t *testing.T) {
 			wantFmt: "webp",
 			wantW:   1200,
 			wantH:   800,
+		},
+		{
+			name:    "contain_padded_webp",
+			spec:    domain.VariantSpec{Name: "contain", Width: 400, Height: 400, Fit: "contain", Format: "webp", Quality: 80, Effort: intPtr(2)},
+			wantFmt: "webp",
+			wantW:   400,
+			wantH:   400,
 		},
 		{
 			name:    "keep_original",
@@ -228,7 +236,7 @@ func TestTransformVariantsAndOptions(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := proc.Transform(ctx, src, tc.spec)
+			out, err := proc.Transform(ctx, src, domain.ImageMeta{}, tc.spec)
 			if err != nil {
 				t.Fatalf("Transform(%s): %v", tc.name, err)
 			}
@@ -272,7 +280,7 @@ func TestTransformExifAutoOrientAndMetadata(t *testing.T) {
 	}
 
 	t.Run("auto_orient_and_strip_metadata_default", func(t *testing.T) {
-		out, err := proc.Transform(ctx, src, domain.VariantSpec{
+		out, err := proc.Transform(ctx, src, domain.ImageMeta{}, domain.VariantSpec{
 			Name:   "oriented",
 			Width:  120,
 			Height: 120,
@@ -297,7 +305,7 @@ func TestTransformExifAutoOrientAndMetadata(t *testing.T) {
 	})
 
 	t.Run("keep_metadata_when_strip_false", func(t *testing.T) {
-		out, err := proc.Transform(ctx, src, domain.VariantSpec{
+		out, err := proc.Transform(ctx, src, domain.ImageMeta{}, domain.VariantSpec{
 			Name:          "keep_meta",
 			Width:         120,
 			Height:        120,
@@ -338,14 +346,14 @@ func TestTransformMemoryStability(t *testing.T) {
 
 	// Warm up libvips thread pools and allocator.
 	for range 5 {
-		if _, err := proc.Transform(ctx, src, spec); err != nil {
+		if _, err := proc.Transform(ctx, src, domain.ImageMeta{}, spec); err != nil {
 			t.Fatalf("warmup Transform: %v", err)
 		}
 	}
 
 	rssBefore := readProcRSSBytes(t)
 	for range 50 {
-		if _, err := proc.Transform(ctx, src, spec); err != nil {
+		if _, err := proc.Transform(ctx, src, domain.ImageMeta{}, spec); err != nil {
 			t.Fatalf("loop Transform: %v", err)
 		}
 	}
@@ -368,7 +376,7 @@ func BenchmarkTransformWebP(b *testing.B) {
 
 	b.ResetTimer()
 	for b.Loop() {
-		if _, err := proc.Transform(context.Background(), src, spec); err != nil {
+		if _, err := proc.Transform(context.Background(), src, domain.ImageMeta{}, spec); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -382,7 +390,7 @@ func BenchmarkTransformAVIF(b *testing.B) {
 
 	b.ResetTimer()
 	for b.Loop() {
-		if _, err := proc.Transform(context.Background(), src, spec); err != nil {
+		if _, err := proc.Transform(context.Background(), src, domain.ImageMeta{}, spec); err != nil {
 			b.Fatal(err)
 		}
 	}

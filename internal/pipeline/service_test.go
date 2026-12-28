@@ -13,18 +13,22 @@ import (
 type mockProcessor struct {
 	probeErr     error
 	transformErr error
+	probeCalls   int
 	order        []string
 	mu           sync.Mutex
 }
 
 func (m *mockProcessor) Probe(_ context.Context, _ []byte) (domain.ImageMeta, error) {
+	m.mu.Lock()
+	m.probeCalls++
+	m.mu.Unlock()
 	if m.probeErr != nil {
 		return domain.ImageMeta{}, m.probeErr
 	}
 	return domain.ImageMeta{Format: "jpeg", Width: 1000, Height: 800}, nil
 }
 
-func (m *mockProcessor) Transform(_ context.Context, _ []byte, spec domain.VariantSpec) (domain.EncodedVariant, error) {
+func (m *mockProcessor) Transform(_ context.Context, _ []byte, _ domain.ImageMeta, spec domain.VariantSpec) (domain.EncodedVariant, error) {
 	if m.transformErr != nil {
 		return domain.EncodedVariant{}, m.transformErr
 	}
@@ -88,6 +92,14 @@ func (m *mockUploader) DeleteBatch(_ context.Context, _ string, keys []string) e
 	return nil
 }
 
+func (m *mockUploader) DeletePrefix(_ context.Context, _ string, prefix string) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deleteCalls++
+	m.deletedKeys = append(m.deletedKeys, prefix)
+	return 0, nil
+}
+
 func TestPipelineProcessSuccess(t *testing.T) {
 	proc := &mockProcessor{}
 	store := &mockUploader{}
@@ -117,6 +129,9 @@ func TestPipelineProcessSuccess(t *testing.T) {
 		t.Fatalf("Process() unexpected error: %v", err)
 	}
 
+	if proc.probeCalls != 1 {
+		t.Fatalf("probeCalls = %d, want 1", proc.probeCalls)
+	}
 	if len(res.Variants) != 3 {
 		t.Fatalf("variants len = %d, want 3", len(res.Variants))
 	}

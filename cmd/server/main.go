@@ -52,8 +52,11 @@ func main() {
 			Logger:            logger,
 			MaxConcurrentJobs: runtimeCfg.MaxConcurrentJobs,
 			MaxQueueWait:      runtimeCfg.MaxQueueWait,
+			AllowedOrigins:    runtimeCfg.AllowedOrigins,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

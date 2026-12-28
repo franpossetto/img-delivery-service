@@ -101,18 +101,19 @@ func (p *Processor) Probe(ctx context.Context, src []byte) (domain.ImageMeta, er
 	}, nil
 }
 
-func (p *Processor) Transform(ctx context.Context, src []byte, spec domain.VariantSpec) (domain.EncodedVariant, error) {
-	meta, err := p.Probe(ctx, src)
-	if err != nil {
-		return domain.EncodedVariant{}, err
+func (p *Processor) Transform(ctx context.Context, src []byte, meta domain.ImageMeta, spec domain.VariantSpec) (domain.EncodedVariant, error) {
+	if meta.Format == "" || meta.Width <= 0 || meta.Height <= 0 {
+		var err error
+		meta, err = p.Probe(ctx, src)
+		if err != nil {
+			return domain.EncodedVariant{}, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.EncodedVariant{}, err
 	}
 
 	if spec.Format == "original" {
-		cp := make([]byte, len(src))
-		copy(cp, src)
 		name := spec.Name
 		if name == "" {
 			name = "original"
@@ -122,12 +123,15 @@ func (p *Processor) Transform(ctx context.Context, src []byte, spec domain.Varia
 			Format:    meta.Format,
 			Width:     meta.Width,
 			Height:    meta.Height,
-			Data:      cp,
-			SizeBytes: len(cp),
+			Data:      src,
+			SizeBytes: len(src),
 		}, nil
 	}
 
-	var img *vips.Image
+	var (
+		img *vips.Image
+		err error
+	)
 	if spec.Width <= 0 && spec.Height <= 0 {
 		img, err = vips.NewImageFromBuffer(src, nil)
 		if err != nil {
@@ -159,12 +163,18 @@ func (p *Processor) Transform(ctx context.Context, src []byte, spec domain.Varia
 		return domain.EncodedVariant{}, err
 	}
 
+	if spec.Fit == "contain" && spec.Width > 0 && spec.Height > 0 && (img.Width() < spec.Width || img.Height() < spec.Height) {
+		if err := padContain(img, spec.Width, spec.Height, spec.Format); err != nil {
+			return domain.EncodedVariant{}, fmt.Errorf("%w: contain pad %q: %v", domain.ErrUnprocessableImage, spec.Name, err)
+		}
+	}
+
 	keep := vips.KeepNone
 	if spec.StripMetadata != nil && !*spec.StripMetadata {
 		keep = vips.KeepAll
 	}
 
-	data, err := encodeImage(img, spec.Format, spec.Quality, keep)
+	data, err := encodeImage(img, spec.Format, spec.Quality, spec.Effort, keep)
 	if err != nil {
 		return domain.EncodedVariant{}, fmt.Errorf("encode variant %q (%s): %w", spec.Name, spec.Format, err)
 	}
@@ -209,17 +219,36 @@ func ptr[T any](v T) *T {
 	return &v
 }
 
-func encodeImage(img *vips.Image, format string, quality int, keep vips.Keep) ([]byte, error) {
+func padContain(img *vips.Image, width, height int, format string) error {
+	if format == "jpeg" {
+		return img.Gravity(vips.CompassDirectionCentre, width, height, &vips.GravityOptions{
+			Extend: vips.ExtendWhite,
+		})
+	}
+	if !img.HasAlpha() {
+		if err := img.Addalpha(); err != nil {
+			return err
+		}
+	}
+	return img.Gravity(vips.CompassDirectionCentre, width, height, &vips.GravityOptions{
+		Extend:     vips.ExtendBackground,
+		Background: []float64{0, 0, 0, 0},
+	})
+}
+
+func encodeImage(img *vips.Image, format string, quality int, effort *int, keep vips.Keep) ([]byte, error) {
 	switch format {
 	case "webp":
 		return img.WebpsaveBuffer(&vips.WebpsaveBufferOptions{
-			Q:    ptr(qualityOrDefault(quality, 80)),
-			Keep: ptr(keep),
+			Q:      ptr(qualityOrDefault(quality, 80)),
+			Effort: ptr(effortOrDefault(effort, 4, 0, 6)),
+			Keep:   ptr(keep),
 		})
 	case "avif":
 		return img.HeifsaveBuffer(&vips.HeifsaveBufferOptions{
 			Q:           qualityOrDefault(quality, 60),
 			Compression: vips.HeifCompressionAv1,
+			Effort:      ptr(effortOrDefault(effort, 4, 0, 9)),
 			Keep:        ptr(keep),
 		})
 	case "jpeg":
@@ -231,11 +260,25 @@ func encodeImage(img *vips.Image, format string, quality int, keep vips.Keep) ([
 	case "png":
 		return img.PngsaveBuffer(&vips.PngsaveBufferOptions{
 			Compression: ptr(6),
+			Effort:      effortOrDefault(effort, 7, 1, 10),
 			Keep:        ptr(keep),
 		})
 	default:
 		return nil, fmt.Errorf("%w: unsupported output format %q", domain.ErrInvalidConfig, format)
 	}
+}
+
+func effortOrDefault(effort *int, fallback, minVal, maxVal int) int {
+	if effort == nil {
+		return fallback
+	}
+	if *effort < minVal {
+		return minVal
+	}
+	if *effort > maxVal {
+		return maxVal
+	}
+	return *effort
 }
 
 func qualityOrDefault(q, fallback int) int {

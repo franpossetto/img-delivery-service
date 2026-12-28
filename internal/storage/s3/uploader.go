@@ -21,6 +21,7 @@ const maxDeleteBatchSize = 1000
 type Client interface {
 	PutObject(ctx context.Context, params *s3.PutObjectInput, optFns ...func(*s3.Options)) (*s3.PutObjectOutput, error)
 	DeleteObjects(ctx context.Context, params *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectsOutput, error)
+	ListObjectsV2(ctx context.Context, params *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
 }
 
 // Config holds S3/R2 connection settings.
@@ -117,6 +118,51 @@ func (u *Uploader) Upload(ctx context.Context, obj domain.UploadObject) error {
 		return fmt.Errorf("%w: put object %q: %v", domain.ErrStorageUpload, obj.Key, err)
 	}
 	return nil
+}
+
+// DeletePrefix lists and deletes all objects under the given prefix in batches.
+func (u *Uploader) DeletePrefix(ctx context.Context, bucket, prefix string) (int, error) {
+	if u.client == nil {
+		return 0, fmt.Errorf("%w: s3 client is not configured", domain.ErrStorageUpload)
+	}
+	if bucket == "" || prefix == "" {
+		return 0, nil
+	}
+
+	var (
+		deleted int
+		token   *string
+	)
+	for {
+		out, err := u.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+			Bucket:            aws.String(bucket),
+			Prefix:            aws.String(prefix),
+			ContinuationToken: token,
+		})
+		if err != nil {
+			return deleted, fmt.Errorf("%w: list prefix %q: %v", domain.ErrStorageUpload, prefix, err)
+		}
+
+		if len(out.Contents) > 0 {
+			keys := make([]string, 0, len(out.Contents))
+			for _, obj := range out.Contents {
+				if k := aws.ToString(obj.Key); k != "" {
+					keys = append(keys, k)
+				}
+			}
+			if err := u.DeleteBatch(ctx, bucket, keys); err != nil {
+				return deleted, err
+			}
+			deleted += len(keys)
+		}
+
+		if !aws.ToBool(out.IsTruncated) || out.NextContinuationToken == nil {
+			break
+		}
+		token = out.NextContinuationToken
+	}
+
+	return deleted, nil
 }
 
 // DeleteBatch performs best-effort deletion of keys in batches of up to 1000 objects.

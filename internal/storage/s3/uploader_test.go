@@ -19,6 +19,8 @@ type mockClient struct {
 	deleteInputs []*s3.DeleteObjectsInput
 	deleteOut    *s3.DeleteObjectsOutput
 	deleteErr    error
+	listOut      *s3.ListObjectsV2Output
+	listErr      error
 }
 
 func (m *mockClient) PutObject(_ context.Context, params *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
@@ -42,6 +44,16 @@ func (m *mockClient) DeleteObjects(_ context.Context, params *s3.DeleteObjectsIn
 		return m.deleteOut, nil
 	}
 	return &s3.DeleteObjectsOutput{}, nil
+}
+
+func (m *mockClient) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
+	if m.listOut != nil {
+		return m.listOut, nil
+	}
+	return &s3.ListObjectsV2Output{}, nil
 }
 
 func TestUploaderUpload(t *testing.T) {
@@ -134,5 +146,28 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	}
 	if cfg.Endpoint != "https://example.r2.cloudflarestorage.com" {
 		t.Fatalf("Endpoint = %q", cfg.Endpoint)
+	}
+}
+
+func TestUploaderDeletePrefix(t *testing.T) {
+	client := &mockClient{
+		listOut: &s3.ListObjectsV2Output{
+			Contents: []types.Object{
+				{Key: aws.String("app-a/asset-1/thumb.webp")},
+				{Key: aws.String("app-a/asset-1/hero.avif")},
+			},
+		},
+	}
+	uploader := New(client)
+
+	deleted, err := uploader.DeletePrefix(context.Background(), "media-assets", "app-a/asset-1/")
+	if err != nil {
+		t.Fatalf("DeletePrefix() error: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2", deleted)
+	}
+	if len(client.deleteInputs) != 1 || len(client.deleteInputs[0].Delete.Objects) != 2 {
+		t.Fatalf("unexpected deleteInputs: %+v", client.deleteInputs)
 	}
 }

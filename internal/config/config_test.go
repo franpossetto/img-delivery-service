@@ -209,3 +209,37 @@ func TestLoadStoreFromEnv(t *testing.T) {
 		t.Fatal("expected app-a cover preset")
 	}
 }
+
+func TestValidateEffortAndAllowedOrigins(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+
+	valid := []domain.VariantSpec{
+		{Name: "avif_fast", Format: "avif", Effort: intPtr(6)},
+		{Name: "webp_fast", Format: "webp", Effort: intPtr(4)},
+		{Name: "png_fast", Format: "png", Effort: intPtr(5)},
+	}
+	if err := config.ValidateDynamicVariants(valid); err != nil {
+		t.Fatalf("unexpected error for valid efforts: %v", err)
+	}
+
+	invalid := [][]domain.VariantSpec{
+		{{Name: "bad_avif", Format: "avif", Effort: intPtr(10)}},
+		{{Name: "bad_webp", Format: "webp", Effort: intPtr(7)}},
+		{{Name: "bad_png", Format: "png", Effort: intPtr(0)}},
+		{{Name: "bad_jpeg", Format: "jpeg", Effort: intPtr(3)}},
+	}
+	for _, tc := range invalid {
+		if err := config.ValidateDynamicVariants(tc); err == nil {
+			t.Fatalf("expected error for %+v", tc)
+		}
+	}
+
+	t.Setenv("ALLOWED_ORIGINS", "http://localhost:5173, https://studio.example.com ")
+	rt, err := config.LoadRuntimeFromEnv()
+	if err != nil {
+		t.Fatalf("LoadRuntimeFromEnv: %v", err)
+	}
+	if len(rt.AllowedOrigins) != 2 || rt.AllowedOrigins[0] != "http://localhost:5173" || rt.AllowedOrigins[1] != "https://studio.example.com" {
+		t.Fatalf("AllowedOrigins = %v", rt.AllowedOrigins)
+	}
+}

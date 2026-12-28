@@ -42,7 +42,7 @@ func (s *stubProcessor) Probe(ctx context.Context, _ []byte) (domain.ImageMeta, 
 	return domain.ImageMeta{Format: "jpeg", Width: 800, Height: 600}, nil
 }
 
-func (s *stubProcessor) Transform(_ context.Context, _ []byte, spec domain.VariantSpec) (domain.EncodedVariant, error) {
+func (s *stubProcessor) Transform(_ context.Context, _ []byte, _ domain.ImageMeta, spec domain.VariantSpec) (domain.EncodedVariant, error) {
 	if s.transformErr != nil {
 		return domain.EncodedVariant{}, s.transformErr
 	}
@@ -76,6 +76,13 @@ func (s *stubUploader) DeleteBatch(_ context.Context, _ string, keys []string) e
 	defer s.mu.Unlock()
 	s.deleted = append(s.deleted, keys...)
 	return nil
+}
+
+func (s *stubUploader) DeletePrefix(_ context.Context, _ string, prefix string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleted = append(s.deleted, prefix)
+	return 0, nil
 }
 
 func testConfigStore(t *testing.T, token string, rpm, burst int) *config.Store {

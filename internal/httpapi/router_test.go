@@ -22,7 +22,7 @@ func (m mockProcessor) Probe(context.Context, []byte) (domain.ImageMeta, error) 
 	return domain.ImageMeta{}, domain.ErrNotImplemented
 }
 
-func (m mockProcessor) Transform(context.Context, []byte, domain.VariantSpec) (domain.EncodedVariant, error) {
+func (m mockProcessor) Transform(context.Context, []byte, domain.ImageMeta, domain.VariantSpec) (domain.EncodedVariant, error) {
 	return domain.EncodedVariant{}, domain.ErrNotImplemented
 }
 

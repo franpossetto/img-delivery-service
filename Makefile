@@ -22,7 +22,7 @@ docker-test:
 	docker run --rm $(IMAGE_NAME)-builder sh -c "test -z \"\$$(gofmt -l .)\" && go vet ./... && go test -race ./..."
 
 dev-up:
-	docker compose up -d --build
+	docker compose --profile minio up -d --build
 
 dev-down:
 	docker compose down -v

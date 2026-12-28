@@ -26,6 +26,7 @@ type Dependencies struct {
 	Logger            *slog.Logger
 	MaxConcurrentJobs int
 	MaxQueueWait      time.Duration
+	AllowedOrigins    []string
 }
 
 // Server handles HTTP requests for health probes and image uploads.
@@ -69,8 +70,11 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	mux.HandleFunc("GET /v1/presets", s.handleListPresets)
 	mux.HandleFunc("POST /v1/images", s.handleUpload)
-	return mux
+	mux.HandleFunc("POST /v1/images/preview", s.handlePreview)
+	mux.HandleFunc("DELETE /v1/images/{asset_id}", s.handleDeleteAsset)
+	return withCORS(deps.AllowedOrigins, mux)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {

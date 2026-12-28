@@ -34,6 +34,7 @@ type Runtime struct {
 	VipsConcurrency   int
 	MaxConcurrentJobs int
 	MaxQueueWait      time.Duration
+	AllowedOrigins    []string
 }
 
 type Store struct {
@@ -66,7 +67,23 @@ func LoadRuntimeFromEnv() (Runtime, error) {
 		VipsConcurrency:   vipsConc,
 		MaxConcurrentJobs: maxJobs,
 		MaxQueueWait:      queueWait,
+		AllowedOrigins:    envCSV("ALLOWED_ORIGINS"),
 	}, nil
+}
+
+func envCSV(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func LoadStoreFromEnv() (*Store, error) {
@@ -220,6 +237,33 @@ func validateVariants(variants []domain.VariantSpec, requireDims bool) error {
 		if v.Quality < 0 || v.Quality > 100 {
 			return fmt.Errorf("variant %q quality must be 0..100", v.Name)
 		}
+		if err := validateEffort(v.Name, v.Format, v.Effort); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateEffort(name, format string, effort *int) error {
+	if effort == nil {
+		return nil
+	}
+	e := *effort
+	switch format {
+	case "avif":
+		if e < 0 || e > 9 {
+			return fmt.Errorf("variant %q avif effort must be 0..9", name)
+		}
+	case "webp":
+		if e < 0 || e > 6 {
+			return fmt.Errorf("variant %q webp effort must be 0..6", name)
+		}
+	case "png":
+		if e < 1 || e > 10 {
+			return fmt.Errorf("variant %q png effort must be 1..10", name)
+		}
+	default:
+		return fmt.Errorf("variant %q effort is not supported for format %q", name, format)
 	}
 	return nil
 }

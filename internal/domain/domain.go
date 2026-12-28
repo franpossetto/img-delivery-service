@@ -22,13 +22,14 @@ var (
 
 type ImageProcessor interface {
 	Probe(ctx context.Context, src []byte) (ImageMeta, error)
-	Transform(ctx context.Context, src []byte, spec VariantSpec) (EncodedVariant, error)
+	Transform(ctx context.Context, src []byte, meta ImageMeta, spec VariantSpec) (EncodedVariant, error)
 	Ready(ctx context.Context) error
 }
 
 type StorageUploader interface {
 	Upload(ctx context.Context, obj UploadObject) error
 	DeleteBatch(ctx context.Context, bucket string, keys []string) error
+	DeletePrefix(ctx context.Context, bucket, prefix string) (int, error)
 }
 
 type ConfigStore interface {
@@ -68,6 +69,7 @@ type VariantSpec struct {
 	Gravity       string `yaml:"gravity" json:"gravity"`
 	Format        string `yaml:"format" json:"format"`
 	Quality       int    `yaml:"quality" json:"quality"`
+	Effort        *int   `yaml:"effort,omitempty" json:"effort,omitempty"`
 	StripMetadata *bool  `yaml:"strip_metadata" json:"strip_metadata"`
 }
 

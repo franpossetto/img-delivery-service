@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/franpossetto/img-delivery-service/internal/config"
 	"github.com/franpossetto/img-delivery-service/internal/domain"
@@ -17,8 +18,9 @@ import (
 )
 
 const (
-	maxFormFieldBytes     = 1024
-	maxVariantsFieldBytes = 8192
+	maxFormFieldBytes        = 1024
+	maxVariantsFieldBytes    = 8192
+	defaultUploadReadTimeout = 15 * time.Second
 )
 
 var (
@@ -47,6 +49,7 @@ type uploadFormFields struct {
 	fit           string
 	gravity       string
 	quality       string
+	effort        string
 	stripMetadata string
 	name          string
 }
@@ -54,85 +57,41 @@ type uploadFormFields struct {
 func (f uploadFormFields) hasSingleVariantFields() bool {
 	return f.format != "" || f.width != "" || f.height != "" ||
 		f.fit != "" || f.gravity != "" || f.quality != "" ||
-		f.stripMetadata != "" || f.name != ""
+		f.effort != "" || f.stripMetadata != "" || f.name != ""
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	reqID := resolveRequestID(r, w)
 
-	app, ok := s.authenticate(r)
+	prepared, release, ok := s.prepareImageRequest(w, r, reqID)
 	if !ok {
-		s.logRequest(reqID, "", "", http.StatusUnauthorized, 0, 0, 0, 0, 0)
-		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Missing or invalid Bearer API key", reqID)
 		return
 	}
-
-	if !s.allowRate(app) {
-		w.Header().Set("Retry-After", "1")
-		s.logRequest(reqID, app.ID, "", http.StatusTooManyRequests, 0, 0, 0, 0, 0)
-		writeError(w, http.StatusTooManyRequests, "RATE_LIMIT_EXCEEDED", "Rate limit exceeded for application", reqID)
-		return
-	}
-
-	acquired, err := s.acquireSlot(r.Context())
-	if err != nil {
-		s.logRequest(reqID, app.ID, "", http.StatusGatewayTimeout, 0, 0, 0, 0, 0)
-		writeError(w, http.StatusGatewayTimeout, "PROCESSING_TIMEOUT", "Request cancelled while waiting for capacity", reqID)
-		return
-	}
-	if !acquired {
-		w.Header().Set("Retry-After", "1")
-		s.logRequest(reqID, app.ID, "", http.StatusServiceUnavailable, 0, 0, 0, 0, 0)
-		writeError(w, http.StatusServiceUnavailable, "SERVICE_OVERLOADED", "Server is busy; retry shortly", reqID)
-		return
-	}
-	defer s.releaseSlot()
-
-	r.Body = http.MaxBytesReader(w, r.Body, domain.MaxUploadBytes)
-
-	fields, fileBytes, status, code, msg := parseMultipartUpload(r)
-	if status != 0 {
-		s.logRequest(reqID, app.ID, fields.preset, status, 0, 0, 0, len(fileBytes), 0)
-		writeError(w, status, code, msg, reqID)
-		return
-	}
-
-	presetLabel, preset, status, code, msg := s.resolvePresetConfig(app.ID, fields)
-	if status != 0 {
-		s.logRequest(reqID, app.ID, presetLabel, status, 0, 0, 0, len(fileBytes), 0)
-		writeError(w, status, code, msg, reqID)
-		return
-	}
-
-	if s.pipeline == nil {
-		s.logRequest(reqID, app.ID, presetLabel, http.StatusInternalServerError, 0, 0, 0, len(fileBytes), 0)
-		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Image pipeline is not configured", reqID)
-		return
-	}
+	defer release()
 
 	procCtx, cancel := context.WithTimeout(r.Context(), defaultProcessingTimeout)
 	defer cancel()
 
 	res, err := s.pipeline.Process(procCtx, pipeline.ProcessInput{
-		App:        app,
-		Preset:     preset,
-		AssetID:    fields.assetID,
-		PathPrefix: fields.pathPrefix,
-		Data:       fileBytes,
+		App:        prepared.app,
+		Preset:     prepared.preset,
+		AssetID:    prepared.assetID,
+		PathPrefix: prepared.pathPrefix,
+		Data:       prepared.fileBytes,
 	})
 	if err != nil {
 		errStatus, errCode, errMsg := mapPipelineError(err)
-		s.logRequest(reqID, app.ID, presetLabel, errStatus, 0, 0, 0, len(fileBytes), 0)
+		s.logRequest(reqID, prepared.app.ID, prepared.presetLabel, errStatus, 0, 0, 0, len(prepared.fileBytes), 0)
 		writeError(w, errStatus, errCode, errMsg, reqID)
 		return
 	}
 
-	s.logRequest(reqID, app.ID, presetLabel, http.StatusOK, res.ProcessMS, res.UploadMS, res.DurationMS, len(fileBytes), len(res.Variants))
+	s.logRequest(reqID, prepared.app.ID, prepared.presetLabel, http.StatusOK, res.ProcessMS, res.UploadMS, res.DurationMS, len(prepared.fileBytes), len(res.Variants))
 	writeJSON(w, http.StatusOK, uploadResponse{
 		RequestID:  reqID,
-		AppID:      app.ID,
-		Preset:     presetLabel,
-		AssetID:    fields.assetID,
+		AppID:      prepared.app.ID,
+		Preset:     prepared.presetLabel,
+		AssetID:    prepared.assetID,
 		DurationMS: res.DurationMS,
 		Variants:   res.Variants,
 	})
@@ -205,6 +164,15 @@ func buildSingleVariant(f uploadFormFields) (domain.VariantSpec, error) {
 		return domain.VariantSpec{}, err
 	}
 
+	var effortPtr *int
+	if f.effort != "" {
+		e, err := strconv.Atoi(f.effort)
+		if err != nil {
+			return domain.VariantSpec{}, fmt.Errorf("invalid effort value; expected integer")
+		}
+		effortPtr = &e
+	}
+
 	var stripPtr *bool
 	if f.stripMetadata != "" {
 		strip, err := strconv.ParseBool(f.stripMetadata)
@@ -222,6 +190,7 @@ func buildSingleVariant(f uploadFormFields) (domain.VariantSpec, error) {
 		Gravity:       f.gravity,
 		Format:        f.format,
 		Quality:       q,
+		Effort:        effortPtr,
 		StripMetadata: stripPtr,
 	}, nil
 }
@@ -266,6 +235,7 @@ func parseMultipartUpload(r *http.Request) (uploadFormFields, []byte, int, strin
 		"fit":            &fields.fit,
 		"gravity":        &fields.gravity,
 		"quality":        &fields.quality,
+		"effort":         &fields.effort,
 		"strip_metadata": &fields.stripMetadata,
 		"name":           &fields.name,
 	}
