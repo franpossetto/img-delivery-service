@@ -52,6 +52,45 @@ flowchart LR
 
 ---
 
+## Local Development & Testing
+
+Run the full test suite inside Docker (Go + `libvips`):
+
+```sh
+make docker-test
+```
+
+Start the local stack (`img-delivery-service` on `:8080` + MinIO on `:9000` / console `:9001`) using [compose.yaml](compose.yaml):
+
+```sh
+make dev-up
+```
+
+Verify readiness and upload an image using the local-dev-only API key (`local-dev-key-app-a` for `app-a`, preset `default`):
+
+```sh
+# 1. Health & readiness probes
+curl -i http://localhost:8080/healthz
+curl -i http://localhost:8080/readyz
+
+# 2. Upload and process an image (WebP + AVIF)
+curl -X POST http://localhost:8080/v1/images \
+  -H "Authorization: Bearer local-dev-key-app-a" \
+  -F "preset=default" \
+  -F "file=@/path/to/image.jpg"
+
+# 3. Fetch any returned variant URL directly from MinIO
+curl -I http://localhost:9000/media-assets/<returned-key>
+```
+
+Stop the stack and remove local MinIO volumes:
+
+```sh
+make dev-down
+```
+
+---
+
 ## Documentation
 
 - [Requirements](docs/REQUIREMENTS.md) — Functional (`FR-*`) and non-functional (`NFR-*`) requirements.

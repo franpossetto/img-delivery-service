@@ -13,11 +13,12 @@
 - [x] `internal/processor/vips` (`resize`, `crop`, `webp`/`avif`/`jpeg`/`png`, EXIF, `strip_metadata`, `keep_original`)
 - [x] Integration tests and memory benchmarks in Docker
 
-## Stage 2 — Storage, API & Deploy (MVP) [IN PROGRESS]
+## Stage 2 — Storage, API & Deploy (MVP) [DONE]
 - [x] `internal/storage/s3` concurrent uploads and batch rollback
 - [x] Bearer SHA-256 auth, rate limiter, concurrency semaphore, and `POST /v1/images`
 - [x] Structured JSON logging (`log/slog`)
-- [ ] Railway + R2 deploy and end-to-end verification
+- [x] Railway + R2/MinIO deploy and end-to-end verification
+- [x] Local Docker Compose + MinIO dev environment (`compose.yaml`)
 
-## Stage 3 — Production Hardening [TODO]
-- [ ] Burst, soak, graceful shutdown, and fault-injection tests
+## Stage 3 — Production Hardening [DONE]
+- [x] Burst, soak, graceful shutdown, and fault-injection tests

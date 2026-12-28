@@ -1,6 +1,6 @@
 IMAGE_NAME ?= img-delivery-service:dev
 
-.PHONY: fmt vet test tidy docker-build docker-test docker-run
+.PHONY: fmt vet test tidy docker-build docker-test docker-run dev-up dev-down
 
 fmt:
 	gofmt -s -w .
@@ -20,3 +20,9 @@ docker-build:
 docker-test:
 	docker build --target builder -t $(IMAGE_NAME)-builder .
 	docker run --rm $(IMAGE_NAME)-builder sh -c "test -z \"\$$(gofmt -l .)\" && go vet ./... && go test -race ./..."
+
+dev-up:
+	docker compose up -d --build
+
+dev-down:
+	docker compose down -v
