@@ -14,31 +14,28 @@ services:
     ports:
       - "9000:9000"
       - "9001:9001"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
 
   minio-init:
     profiles: ["minio"]
-    image: minio/mc:latest
+    image: cgr.dev/chainguard/minio-client:latest
     depends_on:
       minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 minioadmin minioadmin &&
-      mc mb -p local/media-assets &&
-      mc anonymous set download local/media-assets
-      "
+        condition: service_started
+    restart: on-failure
+    environment:
+      MC_HOST_local: "http://minioadmin:minioadmin@minio:9000"
+    command: ["mb", "--ignore-existing", "local/media-assets"]
 
   app:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        WITH_STUDIO: "true"
     ports:
       - "8080:8080"
+    volumes:
+      - app-data:/data
     environment:
       PORT: "8080"
       LOG_LEVEL: "debug"
@@ -47,10 +44,19 @@ services:
       MAX_QUEUE_WAIT: "5s"
       MALLOC_ARENA_MAX: "2"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:8080}"
-      S3_ENDPOINT: "${S3_ENDPOINT:-http://minio:9000}"
-      S3_REGION: "${S3_REGION:-us-east-1}"
-      S3_ACCESS_KEY_ID: "${S3_ACCESS_KEY_ID:-minioadmin}"
-      S3_SECRET_ACCESS_KEY: "${S3_SECRET_ACCESS_KEY:-minioadmin}"
+      STORAGE_DRIVER: "${STORAGE_DRIVER:-sqlite}"
+      SQLITE_PATH: "${SQLITE_PATH:-/data/img-delivery.db}"
+      # Local-dev-only 32-byte hex key. Generate a fresh key for production.
+      MASTER_KEY: "${MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-local-dev-admin-token}"
+      STUDIO_ENABLED: "${STUDIO_ENABLED:-true}"
+      ALLOW_PRIVATE_STORAGE_ENDPOINTS: "${ALLOW_PRIVATE_STORAGE_ENDPOINTS:-true}"
+      ALLOW_LOCAL_STORAGE: "${ALLOW_LOCAL_STORAGE:-true}"
+      LOCAL_STORAGE_BASE_DIR: "${LOCAL_STORAGE_BASE_DIR:-/data/local-storage}"
+      STORAGE_ENDPOINT: "${STORAGE_ENDPOINT:-http://minio:9000}"
+      STORAGE_REGION: "${STORAGE_REGION:-us-east-1}"
+      STORAGE_ACCESS_KEY_ID: "${STORAGE_ACCESS_KEY_ID:-minioadmin}"
+      STORAGE_SECRET_ACCESS_KEY: "${STORAGE_SECRET_ACCESS_KEY:-minioadmin}"
       # Local-dev-only API key for app-a: "local-dev-key-app-a"
       APP_CONFIG: |
         apps:
@@ -81,3 +87,6 @@ services:
                     fit: inside
                     format: avif
                     quality: 75
+
+volumes:
+  app-data:

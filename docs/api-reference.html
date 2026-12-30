@@ -1,0 +1,929 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>img-delivery-service — API Reference</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-subtle: #f8fafc;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-light: #64748b;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --code-bg: #111827;
+      --code-panel: #1e293b;
+      --code-border: #334155;
+      --code-text: #e2e8f0;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --nav-w: 260px;
+      --code-w: 44%;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      color: var(--text);
+      background: var(--bg);
+      line-height: 1.6;
+      font-size: 14.5px;
+    }
+
+    /* Layout: 3-column Airtable-style shell */
+    .layout {
+      display: flex;
+      min-height: 100vh;
+    }
+
+    /* Left Sidebar */
+    .sidebar {
+      width: var(--nav-w);
+      flex-shrink: 0;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      border-right: 1px solid var(--border);
+      background: var(--bg-subtle);
+      padding: 20px 16px 32px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 15px;
+      margin-bottom: 4px;
+    }
+    .brand-badge {
+      font-size: 10px;
+      font-family: var(--font-mono);
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid #bfdbfe;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-light);
+      margin-bottom: 16px;
+    }
+
+    /* Live Configurator in Sidebar */
+    .config-box {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 18px;
+    }
+    .config-box-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-light);
+      margin-bottom: 8px;
+    }
+    .config-field {
+      margin-bottom: 7px;
+    }
+    .config-field:last-child { margin-bottom: 0; }
+    .config-field label {
+      display: block;
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-bottom: 2px;
+    }
+    .config-field input {
+      width: 100%;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 5px 7px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+    .config-field input:focus {
+      outline: none;
+      border-color: var(--accent);
+      background: #fff;
+    }
+
+    .nav-group { margin-bottom: 16px; }
+    .nav-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-light);
+      padding: 0 8px;
+      margin-bottom: 6px;
+    }
+    .nav-link {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 8px;
+      border-radius: 6px;
+      text-decoration: none;
+      color: var(--text-muted);
+      font-size: 13px;
+      transition: background 0.12s, color 0.12s;
+    }
+    .nav-link:hover {
+      background: #e2e8f080;
+      color: var(--text);
+    }
+    .nav-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .method-pill {
+      font-family: var(--font-mono);
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .m-get { background: #dcfce7; color: #166534; }
+    .m-post { background: #dbeafe; color: #1d4ed8; }
+    .m-del { background: #fee2e2; color: #991b1b; }
+
+    /* Main Content + Right Code Column */
+    .main-wrap {
+      flex: 1;
+      min-width: 0;
+    }
+
+    /* Sticky Top Language Bar (over right side on desktop) */
+    .top-bar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 28px;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+    .top-bar-note {
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .lang-tabs {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .lang-btn {
+      border: none;
+      background: transparent;
+      padding: 5px 11px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: var(--code-bg);
+      color: #fff;
+    }
+
+    /* Section Row: Left = Docs, Right = Code */
+    .doc-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) var(--code-w);
+      border-bottom: 1px solid var(--border);
+    }
+    .doc-prose {
+      padding: 36px 40px;
+    }
+    .doc-code {
+      background: var(--code-bg);
+      color: var(--code-text);
+      padding: 36px 28px;
+      border-left: 1px solid var(--code-border);
+    }
+
+    h1 { font-size: 26px; margin: 0 0 10px; letter-spacing: -0.02em; }
+    h2 { font-size: 20px; margin: 0 0 10px; letter-spacing: -0.015em; }
+    h3 { font-size: 14px; margin: 22px 0 8px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-light); }
+    p { margin: 0 0 14px; color: var(--text-muted); }
+
+    .endpoint-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .endpoint-path {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .callout {
+      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+      padding: 11px 14px;
+      border-radius: 0 6px 6px 0;
+      margin: 14px 0;
+      font-size: 13.5px;
+      color: #1e3a8a;
+    }
+    .callout strong { color: #1e40af; }
+
+    /* Pipeline Visual Steps */
+    .steps-list {
+      display: grid;
+      gap: 8px;
+      margin: 14px 0;
+    }
+    .step-item {
+      display: grid;
+      grid-template-columns: 28px 1fr;
+      gap: 10px;
+      align-items: start;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg-subtle);
+    }
+    .step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--text);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-mono);
+    }
+    .step-title { font-weight: 600; font-size: 13.5px; color: var(--text); }
+    .step-desc { font-size: 12.5px; color: var(--text-muted); margin-top: 2px; }
+
+    /* Tables */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 18px;
+      font-size: 13px;
+    }
+    th {
+      text-align: left;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-light);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 8px 8px 0;
+    }
+    td {
+      padding: 10px 8px 10px 0;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: top;
+      color: var(--text-muted);
+    }
+    code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: #f1f5f9;
+      color: #0f172a;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .req-badge {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #b91c1c;
+      background: #fee2e2;
+      padding: 1px 5px;
+      border-radius: 4px;
+      margin-left: 4px;
+    }
+    .opt-badge {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-light);
+      background: #f1f5f9;
+      padding: 1px 5px;
+      border-radius: 4px;
+      margin-left: 4px;
+    }
+
+    /* Code Blocks in Right Column */
+    .code-card {
+      background: var(--code-panel);
+      border: 1px solid var(--code-border);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 18px;
+    }
+    .code-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: #0f172a;
+      border-bottom: 1px solid var(--code-border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .copy-btn {
+      background: #1e293b;
+      color: #e2e8f0;
+      border: 1px solid #475569;
+      border-radius: 5px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-family: var(--font-sans);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: #334155; }
+    .copy-btn.copied { border-color: var(--green); color: #6ee7b7; }
+    pre {
+      margin: 0;
+      padding: 14px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: #e2e8f0;
+    }
+
+    @media (max-width: 1100px) {
+      .doc-row { grid-template-columns: 1fr; }
+      .doc-code { border-left: none; border-top: 1px solid var(--code-border); }
+    }
+    @media (max-width: 820px) {
+      .layout { flex-direction: column; }
+      .sidebar { width: 100%; height: auto; position: static; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- LEFT NAVIGATION -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span>img-delivery-service</span>
+        <span class="brand-badge">v2.1</span>
+      </div>
+      <div class="brand-sub">Stateless image processing &amp; delivery API</div>
+
+      <div class="config-box">
+        <div class="config-box-title">Live Snippet Config</div>
+        <div class="config-field">
+          <label for="cfgBaseUrl">Base URL</label>
+          <input id="cfgBaseUrl" type="text" value="http://localhost:8080" />
+        </div>
+        <div class="config-field">
+          <label for="cfgApiKey">API Key (Bearer)</label>
+          <input id="cfgApiKey" type="text" value="img_live_your_api_key" />
+        </div>
+        <div class="config-field">
+          <label for="cfgPreset">Preset</label>
+          <input id="cfgPreset" type="text" value="cover" />
+        </div>
+        <div class="config-field">
+          <label for="cfgPrefix">Path Prefix (optional)</label>
+          <input id="cfgPrefix" type="text" value="catalog/42" />
+        </div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">Overview</div>
+        <a class="nav-link active" href="#intro">How It Works</a>
+        <a class="nav-link" href="#auth">Authentication &amp; Limits</a>
+        <a class="nav-link" href="#keys">Object Keys &amp; Caching</a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">Endpoints</div>
+        <a class="nav-link" href="#upload">
+          <span>Process &amp; Upload</span>
+          <span class="method-pill m-post">POST</span>
+        </a>
+        <a class="nav-link" href="#preview">
+          <span>Dry-Run Preview</span>
+          <span class="method-pill m-post">POST</span>
+        </a>
+        <a class="nav-link" href="#presets">
+          <span>List Presets</span>
+          <span class="method-pill m-get">GET</span>
+        </a>
+        <a class="nav-link" href="#delete">
+          <span>Delete Asset</span>
+          <span class="method-pill m-del">DEL</span>
+        </a>
+        <a class="nav-link" href="#health">
+          <span>Health &amp; Readiness</span>
+          <span class="method-pill m-get">GET</span>
+        </a>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">Reference</div>
+        <a class="nav-link" href="#errors">Error Codes</a>
+      </div>
+    </aside>
+
+    <!-- MAIN + RIGHT CODE RAIL -->
+    <div class="main-wrap">
+      <div class="top-bar">
+        <span class="top-bar-note">No SDK required — standard HTTP <code>multipart/form-data</code> + Bearer auth. Edit values on the left to update all snippets.</span>
+        <div class="lang-tabs" role="tablist">
+          <button class="lang-btn active" data-lang="curl">cURL</button>
+          <button class="lang-btn" data-lang="js">JS (fetch)</button>
+          <button class="lang-btn" data-lang="go">Go</button>
+          <button class="lang-btn" data-lang="py">Python</button>
+        </div>
+      </div>
+
+      <!-- 1. INTRO / PIPELINE -->
+      <section id="intro" class="doc-row">
+        <div class="doc-prose">
+          <h1>Image Delivery API</h1>
+          <p>
+            <strong>img-delivery-service</strong> accepts a single uploaded image, validates it before decoding pixels, generates all requested variants with <code>libvips</code>, and uploads them concurrently to your configured storage (S3, Cloudflare R2, MinIO, or local).
+          </p>
+          <h3>What Happens on Every Upload</h3>
+          <div class="steps-list">
+            <div class="step-item">
+              <div class="step-num">1</div>
+              <div>
+                <div class="step-title">Ingest &amp; Guard</div>
+                <div class="step-desc">Verifies Bearer token (SHA-256 constant-time), per-app rate limit, <strong>20 MB</strong> max body, and acquires a global concurrency slot before buffering.</div>
+              </div>
+            </div>
+            <div class="step-item">
+              <div class="step-num">2</div>
+              <div>
+                <div class="step-title">Pre-Decode Probe</div>
+                <div class="step-desc">Checks magic bytes (JPEG, PNG, WebP, AVIF, static GIF) and reads header dimensions (max <strong>25 MP</strong>) before allocating pixel memory.</div>
+              </div>
+            </div>
+            <div class="step-item">
+              <div class="step-num">3</div>
+              <div>
+                <div class="step-title">Sequential Variant Transform</div>
+                <div class="step-desc">Processes each variant sequentially (auto-orient, shrink-on-load, resize/crop/pad, metadata strip, encode) to keep native C memory bounded.</div>
+              </div>
+            </div>
+            <div class="step-item">
+              <div class="step-num">4</div>
+              <div>
+                <div class="step-title">Parallel Upload &amp; Atomic Rollback</div>
+                <div class="step-desc">Uploads variants concurrently (up to 4 at once) with <code>Cache-Control: immutable</code>. If any variant fails, already-uploaded keys are deleted automatically.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>BASE URL</span>
+            </div>
+            <pre><span data-bind="baseUrl">http://localhost:8080</span></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>QUICK TEST</span>
+              <button class="copy-btn" data-copy="quick">Copy</button>
+            </div>
+            <pre id="code-quick"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. AUTH & LIMITS -->
+      <section id="auth" class="doc-row">
+        <div class="doc-prose">
+          <h2>Authentication &amp; Limits</h2>
+          <p>
+            Every <code>/v1/*</code> endpoint requires an application API key passed as a Bearer token. Your application config on the server owns the target bucket and prefix — clients cannot override where files land.
+          </p>
+          <table>
+            <thead>
+              <tr><th>Constraint</th><th>Limit</th><th>Why</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>MaxUploadBytes</code></td><td><strong>20 MB</strong></td><td>Rejects oversized payloads before buffering into RAM.</td></tr>
+              <tr><td><code>MaxImagePixels</code></td><td><strong>25,000,000 px</strong></td><td>Blocks decompression bombs at header probe time.</td></tr>
+              <tr><td>Animated GIF</td><td>Rejected (<code>422</code>)</td><td>Only static GIFs are supported to keep frame memory bounded.</td></tr>
+              <tr><td>Rate Limiting</td><td>Per-app token bucket</td><td>Returns <code>429</code> with <code>Retry-After: 1</code> when exceeded.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>REQUIRED HEADER</span>
+            </div>
+            <pre>Authorization: Bearer <span data-bind="apiKey">img_live_your_api_key</span>
+X-Request-ID: req-optional-trace-id</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. OBJECT KEYS -->
+      <section id="keys" class="doc-row">
+        <div class="doc-prose">
+          <h2>Object Keys &amp; Immutable Caching</h2>
+          <p>
+            Every uploaded variant is stored under a deterministic, immutable key and served with <code>Cache-Control: public, max-age=31536000, immutable</code>. To replace an image, upload with a new <code>asset_id</code> (or omit it to auto-generate a UUIDv7) instead of purging CDN caches.
+          </p>
+          <div class="callout">
+            <strong>Path safety:</strong> <code>asset_id</code> and <code>path_prefix</code> segments must match <code>^[a-zA-Z0-9_-]+$</code>. Traversal (<code>..</code>), leading/trailing slashes, and null bytes are rejected with <code>400 BAD_REQUEST</code>.
+          </div>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head"><span>KEY FORMAT</span></div>
+            <pre>{app_prefix}/{path_prefix?}/{asset_id}/{variant_name}.{ext}
+
+Example:
+my-app/<span data-bind="prefix">catalog/42</span>/0193c8a1-7e2b-7c10/thumb.webp
+my-app/<span data-bind="prefix">catalog/42</span>/0193c8a1-7e2b-7c10/hero.avif</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. POST /v1/images -->
+      <section id="upload" class="doc-row">
+        <div class="doc-prose">
+          <div class="endpoint-head">
+            <span class="method-pill m-post">POST</span>
+            <span class="endpoint-path">/v1/images</span>
+          </div>
+          <p>
+            Validates, transforms, and uploads image variants to your project's storage. Send <code>multipart/form-data</code> using <strong>one</strong> of three modes:
+          </p>
+          <p>
+            <strong>1. Saved Preset:</strong> pass <code>preset</code>.<br />
+            <strong>2. Dynamic Variants:</strong> pass <code>variants</code> JSON array (1–8 items).<br />
+            <strong>3. Single-Variant Shortcut:</strong> pass <code>format</code> plus optional <code>width</code>/<code>height</code>/<code>fit</code>/<code>quality</code>/<code>effort</code>.
+          </p>
+
+          <h3>Form Fields</h3>
+          <table>
+            <thead>
+              <tr><th>Field</th><th>Type</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>file</code><span class="req-badge">required</span></td>
+                <td>binary</td>
+                <td>Source image (<code>jpeg</code>, <code>png</code>, <code>webp</code>, <code>avif</code>, or static <code>gif</code>).</td>
+              </tr>
+              <tr>
+                <td><code>preset</code><span class="opt-badge">mode 1</span></td>
+                <td>string</td>
+                <td>Name of a preset configured on your app. Cannot be combined with <code>variants</code> or single-variant fields.</td>
+              </tr>
+              <tr>
+                <td><code>variants</code><span class="opt-badge">mode 2</span></td>
+                <td>JSON string</td>
+                <td>Array of 1–8 objects: <code>name</code>, <code>format</code>, <code>width</code>, <code>height</code>, <code>fit</code> (<code>cover</code>|<code>contain</code>|<code>inside</code>), <code>gravity</code> (<code>center</code>|<code>smart</code>), <code>quality</code>, <code>effort</code>, <code>strip_metadata</code>.</td>
+              </tr>
+              <tr>
+                <td><code>format</code><span class="opt-badge">mode 3</span></td>
+                <td>string</td>
+                <td>Shortcut for 1 variant: <code>webp</code>, <code>avif</code>, <code>jpeg</code>, or <code>png</code>. Optional: <code>name</code>, <code>width</code>, <code>height</code>, <code>fit</code>, <code>gravity</code>, <code>quality</code>, <code>effort</code>, <code>strip_metadata</code>.</td>
+              </tr>
+              <tr>
+                <td><code>keep_original</code><span class="opt-badge">optional</span></td>
+                <td><code>"true"</code>|<code>"false"</code></td>
+                <td>Also uploads the untouched original bytes as <code>original.{ext}</code>. Works with modes 2, 3, or standalone.</td>
+              </tr>
+              <tr>
+                <td><code>asset_id</code><span class="opt-badge">optional</span></td>
+                <td>string</td>
+                <td>1–64 chars (<code>a-zA-Z0-9_-</code>). Auto-generated UUIDv7 if omitted.</td>
+              </tr>
+              <tr>
+                <td><code>path_prefix</code><span class="opt-badge">optional</span></td>
+                <td>string</td>
+                <td>Sub-folder under your app prefix (e.g. <code>catalog/42</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>REQUEST — PRESET MODE</span>
+              <button class="copy-btn" data-copy="uploadPreset">Copy</button>
+            </div>
+            <pre id="code-uploadPreset"></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>REQUEST — DYNAMIC (NO PRESET NEEDED)</span>
+              <button class="copy-btn" data-copy="uploadDynamic">Copy</button>
+            </div>
+            <pre id="code-uploadDynamic"></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-card-head"><span>RESPONSE 200 OK</span></div>
+            <pre>{
+  "request_id": "0193c8a1-...",
+  "app_id": "my-app",
+  "preset": "cover",
+  "asset_id": "0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d",
+  "duration_ms": 184,
+  "variants": [
+    {
+      "name": "thumb",
+      "key": "my-app/catalog/42/0193c8a1.../thumb.webp",
+      "url": "https://cdn.example.com/my-app/catalog/42/0193c8a1.../thumb.webp",
+      "format": "webp",
+      "width": 400,
+      "height": 300,
+      "size_bytes": 18420
+    }
+  ]
+}</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. POST /v1/images/preview -->
+      <section id="preview" class="doc-row">
+        <div class="doc-prose">
+          <div class="endpoint-head">
+            <span class="method-pill m-post">POST</span>
+            <span class="endpoint-path">/v1/images/preview</span>
+          </div>
+          <p>
+            Runs the exact same validation and <code>libvips</code> transformation pipeline <strong>without uploading to storage</strong>. Returns source metadata, output dimensions, byte sizes, and base64-encoded image payloads. Ideal for testing presets before going live.
+          </p>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>REQUEST</span>
+              <button class="copy-btn" data-copy="preview">Copy</button>
+            </div>
+            <pre id="code-preview"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. GET /v1/presets -->
+      <section id="presets" class="doc-row">
+        <div class="doc-prose">
+          <div class="endpoint-head">
+            <span class="method-pill m-get">GET</span>
+            <span class="endpoint-path">/v1/presets</span>
+          </div>
+          <p>
+            Lists all presets configured for the authenticated application so clients can discover available template names and variant specs at runtime.
+          </p>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>REQUEST</span>
+              <button class="copy-btn" data-copy="presets">Copy</button>
+            </div>
+            <pre id="code-presets"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. DELETE /v1/images/{asset_id} -->
+      <section id="delete" class="doc-row">
+        <div class="doc-prose">
+          <div class="endpoint-head">
+            <span class="method-pill m-del">DELETE</span>
+            <span class="endpoint-path">/v1/images/{asset_id}</span>
+          </div>
+          <p>
+            Deletes all variant objects stored under <code>{app_prefix}/{path_prefix?}/{asset_id}/</code>. Pass <code>?path_prefix=...</code> as a query parameter if the asset was uploaded with one.
+          </p>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>REQUEST</span>
+              <button class="copy-btn" data-copy="deleteAsset">Copy</button>
+            </div>
+            <pre id="code-deleteAsset"></pre>
+          </div>
+          <div class="code-card">
+            <div class="code-card-head"><span>RESPONSE 200 OK</span></div>
+            <pre>{
+  "request_id": "0193c8a1-...",
+  "app_id": "my-app",
+  "asset_id": "hero-123",
+  "deleted_count": 3
+}</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. HEALTH -->
+      <section id="health" class="doc-row">
+        <div class="doc-prose">
+          <div class="endpoint-head">
+            <span class="method-pill m-get">GET</span>
+            <span class="endpoint-path">/healthz &amp; /readyz</span>
+          </div>
+          <p>
+            Unauthenticated probes for Docker, Kubernetes, or Railway. <code>/readyz</code> verifies that <code>libvips</code> is initialized and can allocate a 1×1 image.
+          </p>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head">
+              <span>REQUEST</span>
+              <button class="copy-btn" data-copy="health">Copy</button>
+            </div>
+            <pre id="code-health"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 9. ERRORS -->
+      <section id="errors" class="doc-row">
+        <div class="doc-prose">
+          <h2>Error Contract</h2>
+          <p>Every error returns a uniform JSON envelope with <code>code</code>, <code>message</code>, and <code>request_id</code>.</p>
+          <table>
+            <thead>
+              <tr><th>HTTP</th><th>Code</th><th>Cause</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>400</code></td><td><code>BAD_REQUEST</code></td><td>Invalid fields, <code>asset_id</code>, <code>path_prefix</code>, or conflicting modes.</td></tr>
+              <tr><td><code>401</code></td><td><code>UNAUTHORIZED</code></td><td>Missing or invalid Bearer API key.</td></tr>
+              <tr><td><code>404</code></td><td><code>PRESET_NOT_FOUND</code></td><td>Requested <code>preset</code> does not exist on this app.</td></tr>
+              <tr><td><code>413</code></td><td><code>PAYLOAD_TOO_LARGE</code></td><td>Upload exceeds 20 MB.</td></tr>
+              <tr><td><code>415</code></td><td><code>UNSUPPORTED_MEDIA_TYPE</code></td><td>Magic bytes are not JPEG, PNG, WebP, AVIF, or GIF.</td></tr>
+              <tr><td><code>422</code></td><td><code>UNPROCESSABLE_IMAGE</code></td><td>Corrupted image, &gt; 25 MP, or animated GIF.</td></tr>
+              <tr><td><code>429</code></td><td><code>RATE_LIMIT_EXCEEDED</code></td><td>App rate limit exceeded.</td></tr>
+              <tr><td><code>502</code></td><td><code>STORAGE_UPLOAD_FAILED</code></td><td>Storage backend failed (uploaded keys rolled back).</td></tr>
+              <tr><td><code>503</code></td><td><code>SERVICE_OVERLOADED</code></td><td>Concurrency queue wait timeout reached.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="doc-code">
+          <div class="code-card">
+            <div class="code-card-head"><span>ERROR ENVELOPE</span></div>
+            <pre>{
+  "error": {
+    "code": "UNSUPPORTED_MEDIA_TYPE",
+    "message": "Unsupported image format; allowed: jpeg, png, webp, avif, gif",
+    "request_id": "0193c8a1-..."
+  }
+}</pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      lang: 'curl',
+      baseUrl: 'http://localhost:8080',
+      apiKey: 'img_live_your_api_key',
+      preset: 'cover',
+      prefix: 'catalog/42',
+    };
+
+    function getSnippets(s) {
+      const url = s.baseUrl.replace(/\/+$/, '');
+      const prefixLineCurl = s.prefix ? ` \\\n  -F "path_prefix=${s.prefix}"` : '';
+      const prefixAppendJs = s.prefix ? `\nform.append("path_prefix", "${s.prefix}");` : '';
+      const prefixGo = s.prefix ? `\n\t_ = w.WriteField("path_prefix", "${s.prefix}")` : '';
+      const prefixPy = s.prefix ? `,\n        "path_prefix": "${s.prefix}"` : '';
+      const delQuery = s.prefix ? `?path_prefix=${encodeURIComponent(s.prefix)}` : '';
+
+      return {
+        quick: {
+          curl: `curl -X POST ${url}/v1/images \\\n  -H "Authorization: Bearer ${s.apiKey}" \\\n  -F "preset=${s.preset}"${prefixLineCurl} \\\n  -F "file=@./photo.jpg"`,
+          js: `const form = new FormData();\nform.append("preset", "${s.preset}");${prefixAppendJs}\nform.append("file", fileInput.files[0]);\n\nconst res = await fetch("${url}/v1/images", {\n  method: "POST",\n  headers: { Authorization: "Bearer ${s.apiKey}" },\n  body: form,\n});\nconst data = await res.json();`,
+          go: `// Uses standard library only (net/http + mime/multipart)\nvar buf bytes.Buffer\nw := multipart.NewWriter(&buf)\n_ = w.WriteField("preset", "${s.preset}")${prefixGo}\nfw, _ := w.CreateFormFile("file", "photo.jpg")\n_, _ = io.Copy(fw, file)\nw.Close()\n\nreq, _ := http.NewRequest("POST", "${url}/v1/images", &buf)\nreq.Header.Set("Authorization", "Bearer ${s.apiKey}")\nreq.Header.Set("Content-Type", w.FormDataContentType())\nresp, err := http.DefaultClient.Do(req)`,
+          py: `import requests\n\nwith open("photo.jpg", "rb") as f:\n    resp = requests.post(\n        "${url}/v1/images",\n        headers={"Authorization": "Bearer ${s.apiKey}"},\n        data={"preset": "${s.preset}"${prefixPy}},\n        files={"file": f},\n    )\nprint(resp.json())`
+        },
+        uploadPreset: {
+          curl: `curl -X POST ${url}/v1/images \\\n  -H "Authorization: Bearer ${s.apiKey}" \\\n  -F "preset=${s.preset}"${prefixLineCurl} \\\n  -F "file=@./photo.jpg"`,
+          js: `const form = new FormData();\nform.append("preset", "${s.preset}");${prefixAppendJs}\nform.append("file", fileBlob, "photo.jpg");\n\nconst res = await fetch("${url}/v1/images", {\n  method: "POST",\n  headers: { Authorization: "Bearer ${s.apiKey}" },\n  body: form,\n});\nif (!res.ok) throw new Error(await res.text());\nconst { variants, asset_id } = await res.json();`,
+          go: `var buf bytes.Buffer\nw := multipart.NewWriter(&buf)\n_ = w.WriteField("preset", "${s.preset}")${prefixGo}\nfw, _ := w.CreateFormFile("file", "photo.jpg")\n_, _ = io.Copy(fw, file)\nw.Close()\n\nreq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "${url}/v1/images", &buf)\nreq.Header.Set("Authorization", "Bearer ${s.apiKey}")\nreq.Header.Set("Content-Type", w.FormDataContentType())\nresp, err := http.DefaultClient.Do(req)`,
+          py: `import requests\n\nwith open("photo.jpg", "rb") as f:\n    r = requests.post(\n        "${url}/v1/images",\n        headers={"Authorization": "Bearer ${s.apiKey}"},\n        data={"preset": "${s.preset}"${prefixPy}},\n        files={"file": ("photo.jpg", f, "image/jpeg")},\n        timeout=30,\n    )\nr.raise_for_status()\ndata = r.json()`
+        },
+        uploadDynamic: {
+          curl: `curl -X POST ${url}/v1/images \\\n  -H "Authorization: Bearer ${s.apiKey}" \\\n  -F "format=webp" \\\n  -F "width=800" \\\n  -F "height=600" \\\n  -F "fit=cover" \\\n  -F "quality=82" \\\n  -F "keep_original=true" \\\n  -F "file=@./photo.jpg"`,
+          js: `const form = new FormData();\nform.append("variants", JSON.stringify([\n  { name: "thumb", width: 400, height: 300, fit: "cover", format: "webp", quality: 80 },\n  { name: "full", width: 1600, format: "avif", quality: 65 }\n]));\nform.append("file", fileBlob, "photo.jpg");\n\nconst res = await fetch("${url}/v1/images", {\n  method: "POST",\n  headers: { Authorization: "Bearer ${s.apiKey}" },\n  body: form,\n});`,
+          go: `variants := \`[{"name":"thumb","width":400,"height":300,"fit":"cover","format":"webp","quality":80}]\`\n_ = w.WriteField("variants", variants)`,
+          py: `import json, requests\n\nvariants = [{"name": "thumb", "width": 400, "height": 300, "fit": "cover", "format": "webp", "quality": 80}]\nwith open("photo.jpg", "rb") as f:\n    r = requests.post(\n        "${url}/v1/images",\n        headers={"Authorization": "Bearer ${s.apiKey}"},\n        data={"variants": json.dumps(variants)},\n        files={"file": f},\n    )`
+        },
+        preview: {
+          curl: `curl -X POST ${url}/v1/images/preview \\\n  -H "Authorization: Bearer ${s.apiKey}" \\\n  -F "preset=${s.preset}" \\\n  -F "file=@./photo.jpg"`,
+          js: `const form = new FormData();\nform.append("preset", "${s.preset}");\nform.append("file", fileBlob, "photo.jpg");\n\nconst res = await fetch("${url}/v1/images/preview", {\n  method: "POST",\n  headers: { Authorization: "Bearer ${s.apiKey}" },\n  body: form,\n});`,
+          go: `req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "${url}/v1/images/preview", &buf)\nreq.Header.Set("Authorization", "Bearer ${s.apiKey}")\nreq.Header.Set("Content-Type", w.FormDataContentType())`,
+          py: `with open("photo.jpg", "rb") as f:\n    r = requests.post(\n        "${url}/v1/images/preview",\n        headers={"Authorization": "Bearer ${s.apiKey}"},\n        data={"preset": "${s.preset}"},\n        files={"file": f},\n    )`
+        },
+        presets: {
+          curl: `curl ${url}/v1/presets \\\n  -H "Authorization: Bearer ${s.apiKey}"`,
+          js: `const res = await fetch("${url}/v1/presets", {\n  headers: { Authorization: "Bearer ${s.apiKey}" },\n});\nconst { presets } = await res.json();`,
+          go: `req, _ := http.NewRequest(http.MethodGet, "${url}/v1/presets", nil)\nreq.Header.Set("Authorization", "Bearer ${s.apiKey}")\nresp, err := http.DefaultClient.Do(req)`,
+          py: `r = requests.get("${url}/v1/presets", headers={"Authorization": "Bearer ${s.apiKey}"})\nprint(r.json()["presets"])`
+        },
+        deleteAsset: {
+          curl: `curl -X DELETE "${url}/v1/images/hero-123${delQuery}" \\\n  -H "Authorization: Bearer ${s.apiKey}"`,
+          js: `const res = await fetch("${url}/v1/images/hero-123${delQuery}", {\n  method: "DELETE",\n  headers: { Authorization: "Bearer ${s.apiKey}" },\n});`,
+          go: `req, _ := http.NewRequest(http.MethodDelete, "${url}/v1/images/hero-123${delQuery}", nil)\nreq.Header.Set("Authorization", "Bearer ${s.apiKey}")\nresp, err := http.DefaultClient.Do(req)`,
+          py: `r = requests.delete("${url}/v1/images/hero-123${delQuery}", headers={"Authorization": "Bearer ${s.apiKey}"})`
+        },
+        health: {
+          curl: `curl ${url}/healthz\ncurl ${url}/readyz`,
+          js: `await fetch("${url}/readyz");`,
+          go: `resp, err := http.Get("${url}/readyz")`,
+          py: `r = requests.get("${url}/readyz")`
+        }
+      };
+    }
+
+    function render() {
+      document.querySelectorAll('[data-bind="baseUrl"]').forEach((el) => { el.textContent = state.baseUrl; });
+      document.querySelectorAll('[data-bind="apiKey"]').forEach((el) => { el.textContent = state.apiKey; });
+      document.querySelectorAll('[data-bind="prefix"]').forEach((el) => { el.textContent = state.prefix || 'assets'; });
+
+      const snippets = getSnippets(state);
+      Object.entries(snippets).forEach(([key, langs]) => {
+        const el = document.getElementById(`code-${key}`);
+        if (el) el.textContent = langs[state.lang] || langs.curl;
+      });
+    }
+
+    document.querySelectorAll('.lang-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.lang-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.lang = btn.dataset.lang;
+        render();
+      });
+    });
+
+    [
+      ['cfgBaseUrl', 'baseUrl'],
+      ['cfgApiKey', 'apiKey'],
+      ['cfgPreset', 'preset'],
+      ['cfgPrefix', 'prefix'],
+    ].forEach(([id, key]) => {
+      document.getElementById(id).addEventListener('input', (e) => {
+        state[key] = e.target.value;
+        render();
+      });
+    });
+
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.copy;
+        const text = document.getElementById(`code-${key}`)?.textContent || '';
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = 'Copied!';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove('copied');
+        }, 1400);
+      });
+    });
+
+    render();
+  </script>
+</body>
+</html>

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: img-delivery-service API
-  version: 2.0.0
-  description: Stateless, multi-app image processing and S3/R2 delivery pipeline powered by Go and libvips.
+  version: 2.1.0
+  description: Multi-app image processing and S3/R2/local delivery pipeline powered by Go, libvips, and optional SQLite dynamic configuration.
 servers:
   - url: http://localhost:8080
     description: Local development server
@@ -137,11 +137,342 @@ paths:
           $ref: "#/components/responses/RateLimited"
         "502":
           $ref: "#/components/responses/StorageFailed"
+  /v1/admin/providers:
+    get:
+      summary: List supported storage provider profiles
+      security:
+        - AdminBearerAuth: []
+      responses:
+        "200":
+          description: Supported provider profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id:
+                    type: string
+                  providers:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ProviderProfile"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/AdminDisabled"
+  /v1/admin/connections:
+    get:
+      summary: List configured storage connections
+      security:
+        - AdminBearerAuth: []
+      responses:
+        "200":
+          description: Storage connections list (credentials omitted)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  request_id:
+                    type: string
+                  connections:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/StorageConnection"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      summary: Create a new encrypted storage connection
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StorageConnectionRequest"
+      responses:
+        "201":
+          description: Storage connection created
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/admin/connections/test:
+    post:
+      summary: Test connectivity and optional dry-write on an unsaved connection
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StorageConnectionRequest"
+      responses:
+        "200":
+          description: Connection check succeeded
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/StorageConnectionFailed"
+  /v1/admin/connections/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      summary: Update an existing storage connection
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StorageConnectionRequest"
+      responses:
+        "200":
+          description: Storage connection updated
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      summary: Delete an unused storage connection
+      security:
+        - AdminBearerAuth: []
+      responses:
+        "200":
+          description: Storage connection deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/admin/connections/{id}/test:
+    post:
+      summary: Test connectivity on a stored connection
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dry_write
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Connection check succeeded
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/StorageConnectionFailed"
+  /v1/admin/apps:
+    get:
+      summary: List configured applications
+      security:
+        - AdminBearerAuth: []
+      responses:
+        "200":
+          description: Applications list
+    post:
+      summary: Create an application bound to a storage connection
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppWriteRequest"
+      responses:
+        "201":
+          description: Application created
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/admin/apps/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      summary: Update application storage binding or rate limits
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AppWriteRequest"
+      responses:
+        "200":
+          description: Application updated
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete an application and cascade-delete its keys and presets
+      security:
+        - AdminBearerAuth: []
+      responses:
+        "200":
+          description: Application deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/admin/apps/{id}/keys:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: List active API key metadata for an application
+      security:
+        - AdminBearerAuth: []
+      responses:
+        "200":
+          description: Active API keys (max 2 per app)
+    post:
+      summary: Issue a new API key (plaintext returned once; SHA-256 stored)
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+      responses:
+        "201":
+          description: API key issued
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/admin/apps/{id}/keys/{key_id}:
+    delete:
+      summary: Revoke an API key
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: key_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: API key revoked
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/admin/apps/{id}/presets/{name}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      summary: Create or update a transformation preset
+      security:
+        - AdminBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PresetConfig"
+      responses:
+        "200":
+          description: Preset saved
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    delete:
+      summary: Delete a transformation preset
+      security:
+        - AdminBearerAuth: []
+      responses:
+        "200":
+          description: Preset deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/admin/apps/{id}/presets/import:
+    post:
+      summary: Import transformation presets from YAML or JSON
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: replace
+          in: query
+          required: false
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Presets imported
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /v1/admin/apps/{id}/presets/export:
+    get:
+      summary: Export transformation presets as YAML or JSON
+      security:
+        - AdminBearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [yaml, json]
+      responses:
+        "200":
+          description: Exported presets document
 components:
   securitySchemes:
     BearerAuth:
       type: http
       scheme: bearer
+    AdminBearerAuth:
+      type: http
+      scheme: bearer
+      description: Static STUDIO_ADMIN_TOKEN configured via environment variable
   schemas:
     ImageUploadForm:
       type: object
@@ -328,6 +659,105 @@ components:
           type: string
         deleted_count:
           type: integer
+    ProviderProfile:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [s3, local]
+        default_region:
+          type: string
+        endpoint_hint:
+          type: string
+        required_fields:
+          type: array
+          items:
+            type: string
+        optional_fields:
+          type: array
+          items:
+            type: string
+    StorageConnection:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        provider:
+          type: string
+        endpoint:
+          type: string
+        region:
+          type: string
+        bucket:
+          type: string
+        public_base_url:
+          type: string
+        local_root:
+          type: string
+        has_credentials:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    StorageConnectionRequest:
+      type: object
+      required: [name, provider]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        provider:
+          type: string
+          enum: [r2, s3, supabase, b2, spaces, minio, local]
+        endpoint:
+          type: string
+        region:
+          type: string
+        bucket:
+          type: string
+        public_base_url:
+          type: string
+        local_root:
+          type: string
+        access_key_id:
+          type: string
+        secret_access_key:
+          type: string
+        dry_write:
+          type: boolean
+    AppWriteRequest:
+      type: object
+      properties:
+        id:
+          type: string
+        storage:
+          type: object
+          properties:
+            connection_id:
+              type: string
+            bucket:
+              type: string
+            prefix:
+              type: string
+            public_base_url:
+              type: string
+        rate_limit:
+          type: object
+          properties:
+            requests_per_minute:
+              type: integer
+            burst:
+              type: integer
     ErrorEnvelope:
       type: object
       properties:
@@ -385,6 +815,30 @@ components:
             $ref: "#/components/schemas/ErrorEnvelope"
     ServiceOverloaded:
       description: Server concurrency limit reached
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    Conflict:
+      description: Resource conflict (duplicate ID/name, referenced connection, or max 2 keys reached)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    StorageConnectionFailed:
+      description: Storage connectivity or dry-write verification failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    AdminDisabled:
+      description: Admin API disabled (STUDIO_ADMIN_TOKEN not configured)
       content:
         application/json:
           schema:

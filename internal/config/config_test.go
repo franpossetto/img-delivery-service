@@ -116,13 +116,13 @@ apps:
     presets:
       p: { variants: [{ name: "v", width: 100, fit: "stretch", format: "webp" }] }
 `, wantErr: true},
-		{name: "missing dimensions", input: `
+		{name: "negative dimensions", input: `
 apps:
   app-a:
     api_key_hashes: ["2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"]
     storage: { bucket: "b", prefix: "app-a" }
     presets:
-      p: { variants: [{ name: "v", format: "webp" }] }
+      p: { variants: [{ name: "v", width: -10, format: "webp" }] }
 `, wantErr: true},
 		{name: "quality out of range", input: `
 apps:

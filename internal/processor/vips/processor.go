@@ -247,6 +247,7 @@ func encodeImage(img *vips.Image, format string, quality int, effort *int, keep 
 	case "avif":
 		return img.HeifsaveBuffer(&vips.HeifsaveBufferOptions{
 			Q:           qualityOrDefault(quality, 60),
+			Bitdepth:    8,
 			Compression: vips.HeifCompressionAv1,
 			Effort:      ptr(effortOrDefault(effort, 4, 0, 9)),
 			Keep:        ptr(keep),

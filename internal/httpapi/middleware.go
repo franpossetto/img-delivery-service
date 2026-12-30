@@ -48,16 +48,24 @@ func newUUIDv7() string {
 	return uuid.NewString()
 }
 
+func extractBearerToken(header string) (string, bool) {
+	authz := strings.TrimSpace(header)
+	if len(authz) < 8 || !strings.EqualFold(authz[:7], "Bearer ") {
+		return "", false
+	}
+	token := strings.TrimSpace(authz[7:])
+	if token == "" {
+		return "", false
+	}
+	return token, true
+}
+
 func (s *Server) authenticate(r *http.Request) (domain.AppConfig, bool) {
 	if s.cfgStore == nil {
 		return domain.AppConfig{}, false
 	}
-	authz := strings.TrimSpace(r.Header.Get("Authorization"))
-	if len(authz) < 8 || !strings.EqualFold(authz[:7], "Bearer ") {
-		return domain.AppConfig{}, false
-	}
-	token := strings.TrimSpace(authz[7:])
-	if token == "" {
+	token, ok := extractBearerToken(r.Header.Get("Authorization"))
+	if !ok {
 		return domain.AppConfig{}, false
 	}
 
@@ -75,15 +83,30 @@ func (s *Server) allowRate(app domain.AppConfig) bool {
 		burst = 1
 	}
 
+	wantLimit := rate.Limit(float64(rpm) / 60.0)
+
 	s.limitersMu.Lock()
 	lim, ok := s.limiters[app.ID]
 	if !ok {
-		lim = rate.NewLimiter(rate.Limit(float64(rpm)/60.0), burst)
+		lim = rate.NewLimiter(wantLimit, burst)
 		s.limiters[app.ID] = lim
+	} else {
+		if lim.Limit() != wantLimit {
+			lim.SetLimit(wantLimit)
+		}
+		if lim.Burst() != burst {
+			lim.SetBurst(burst)
+		}
 	}
 	s.limitersMu.Unlock()
 
 	return lim.Allow()
+}
+
+func (s *Server) evictLimiter(appID string) {
+	s.limitersMu.Lock()
+	delete(s.limiters, appID)
+	s.limitersMu.Unlock()
 }
 
 func (s *Server) acquireSlot(ctx context.Context) (bool, error) {
@@ -129,7 +152,7 @@ func withCORS(allowedOrigins []string, next http.Handler) http.Handler {
 				w.Header().Add("Vary", "Origin")
 			}
 			if w.Header().Get("Access-Control-Allow-Origin") != "" {
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID")
 				w.Header().Set("Access-Control-Max-Age", "86400")
 				if r.Method == http.MethodOptions {

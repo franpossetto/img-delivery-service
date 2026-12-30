@@ -1,6 +1,26 @@
 # syntax=docker/dockerfile:1
 
+ARG WITH_STUDIO=false
+
+FROM golang:1.24-trixie AS studio-dist-false
+RUN mkdir -p /studio/dist
+
+FROM node:22-alpine AS studio-dist-true
+
+WORKDIR /studio
+
+COPY studio/package*.json ./
+RUN npm ci
+
+COPY studio/ ./
+ENV VITE_BASE_PATH=/studio/
+RUN npm run build
+
+FROM studio-dist-${WITH_STUDIO} AS studio-dist
+
 FROM golang:1.24-trixie AS builder
+
+ARG WITH_STUDIO=false
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libvips-dev \
@@ -16,8 +36,11 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+COPY --from=studio-dist /studio/dist ./studio/dist
 
-RUN CGO_ENABLED=1 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
+RUN BUILD_TAGS=""; \
+    if [ "$WITH_STUDIO" = "true" ]; then BUILD_TAGS="-tags studio"; fi; \
+    CGO_ENABLED=1 GOOS=linux go build $BUILD_TAGS -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
 
 FROM debian:trixie-slim AS runtime
 
@@ -27,7 +50,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libheif-plugin-dav1d \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser
+    && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin appuser \
+    && mkdir -p /data \
+    && chown appuser:appuser /data
 
 ENV MALLOC_ARENA_MAX=2 \
     PORT=8080 \

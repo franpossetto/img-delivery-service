@@ -11,9 +11,13 @@ import (
 	"time"
 
 	"github.com/franpossetto/img-delivery-service/internal/config"
+	"github.com/franpossetto/img-delivery-service/internal/config/sqlite"
+	"github.com/franpossetto/img-delivery-service/internal/crypto"
+	"github.com/franpossetto/img-delivery-service/internal/domain"
 	"github.com/franpossetto/img-delivery-service/internal/httpapi"
 	"github.com/franpossetto/img-delivery-service/internal/pipeline"
 	"github.com/franpossetto/img-delivery-service/internal/processor/vips"
+	"github.com/franpossetto/img-delivery-service/internal/storage"
 	"github.com/franpossetto/img-delivery-service/internal/storage/s3"
 )
 
@@ -26,22 +30,58 @@ func main() {
 
 	logger := newLogger(runtimeCfg.LogLevel)
 
-	cfgStore, err := config.LoadStoreFromEnv()
-	if err != nil {
-		logger.Error("failed to load APP_CONFIG", "error", err)
+	var (
+		cfgStore domain.ConfigStore
+		resolver domain.UploaderResolver
+		cleanup  func()
+	)
+
+	switch runtimeCfg.StorageDriver {
+	case "sqlite":
+		cipher, err := crypto.NewCipherFromString(runtimeCfg.MasterKey)
+		if err != nil {
+			logger.Error("failed to initialize MASTER_KEY cipher", "error", err)
+			os.Exit(1)
+		}
+		sqlStore, err := sqlite.Open(runtimeCfg.SQLitePath, cipher)
+		if err != nil {
+			logger.Error("failed to open sqlite config store", "path", runtimeCfg.SQLitePath, "error", err)
+			os.Exit(1)
+		}
+		cleanup = func() { _ = sqlStore.Close() }
+		cfgStore = sqlStore
+		resolver = storage.NewRegistry(sqlStore)
+		logger.Info("config store initialized", "driver", "sqlite", "path", runtimeCfg.SQLitePath)
+	case "env", "":
+		envStore, err := config.LoadStoreFromEnv()
+		if err != nil {
+			logger.Error("failed to load APP_CONFIG", "error", err)
+			os.Exit(1)
+		}
+		uploader, err := s3.NewFromEnv(context.Background())
+		if err != nil {
+			logger.Error("failed to initialize S3 uploader", "error", err)
+			os.Exit(1)
+		}
+		cfgStore = envStore
+		resolver = storage.StaticResolver{Uploader: uploader}
+		logger.Info("config store initialized", "driver", "env")
+	default:
+		logger.Error("unsupported STORAGE_DRIVER", "driver", runtimeCfg.StorageDriver)
 		os.Exit(1)
 	}
-
-	uploader, err := s3.NewFromEnv(context.Background())
-	if err != nil {
-		logger.Error("failed to initialize S3 uploader", "error", err)
-		os.Exit(1)
+	if cleanup != nil {
+		defer cleanup()
 	}
 
 	proc := vips.New(runtimeCfg.VipsConcurrency)
 	defer proc.Shutdown()
 
-	pipe := pipeline.New(proc, uploader)
+	pipe := pipeline.NewWithResolver(proc, resolver)
+
+	if runtimeCfg.AdminToken != "" && len(runtimeCfg.AdminToken) < 16 {
+		logger.Warn("ADMIN_TOKEN is shorter than 16 characters; use a strong random token in production")
+	}
 
 	srv := &http.Server{
 		Addr: ":" + runtimeCfg.Port,
@@ -53,6 +93,8 @@ func main() {
 			MaxConcurrentJobs: runtimeCfg.MaxConcurrentJobs,
 			MaxQueueWait:      runtimeCfg.MaxQueueWait,
 			AllowedOrigins:    runtimeCfg.AllowedOrigins,
+			AdminToken:        runtimeCfg.AdminToken,
+			StudioEnabled:     runtimeCfg.StudioEnabled,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      60 * time.Second,

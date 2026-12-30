@@ -37,26 +37,26 @@
   - [x] `DELETE /v1/images/{asset_id}` — delete all variants of an asset within the app's prefix
 - [x] **OpenAPI contract & benchmarks:** Publish `openapi.yaml` (OpenAPI 3.1), add V2.0 unit/integration tests, and verify lower RAM/latency vs V1 baseline (`go test -race ./...`, `go vet ./...`, `make dev-up`)
 
-## V2.1 — Dynamic Config (SQLite) & Multi-Bucket Storage
-- [ ] **SQLite `ConfigStore`:** Implement `SQLiteConfigStore` (WAL mode, `/data/img-delivery.db`) selected via `STORAGE_DRIVER=sqlite`, keeping V1 `APP_CONFIG` env mode 100% backward compatible
-- [ ] **Encryption at rest:** Encrypt/decrypt stored storage credentials with AES-256-GCM using `MASTER_KEY`
-- [ ] **Multi-provider `UploaderRegistry`:** Resolve per-app `StorageUploader` dynamically with guided S3-compatible profiles (Cloudflare R2, AWS S3, Supabase Storage, Backblaze B2, DigitalOcean Spaces, MinIO/Custom S3) and local filesystem adapter
-- [ ] **Connection verification:** Implement `TestConnection` (`HeadBucket` + optional dry write/delete check)
-- [ ] **Admin REST API (`/v1/admin/*`):** Protected by `ADMIN_TOKEN` for CRUD on storage connections, apps, API keys (SHA-256 hash + 2-key rotation), and presets (with YAML import/export)
+## V2.1 — Dynamic Config (SQLite) & Multi-Bucket Storage [DONE]
+- [x] **SQLite `ConfigStore`:** Implement `SQLiteConfigStore` (WAL mode, `/data/img-delivery.db`) selected via `STORAGE_DRIVER=sqlite`, keeping V1 `APP_CONFIG` env mode 100% backward compatible
+- [x] **Encryption at rest:** Encrypt/decrypt stored storage credentials with AES-256-GCM using `MASTER_KEY`
+- [x] **Multi-provider `UploaderRegistry`:** Resolve per-app `StorageUploader` dynamically with guided S3-compatible profiles (Cloudflare R2, AWS S3, Supabase Storage, Backblaze B2, DigitalOcean Spaces, MinIO/Custom S3) and local filesystem adapter
+- [x] **Connection verification:** Implement `TestConnection` (`HeadBucket` + optional dry write/delete check)
+- [x] **Admin REST API (`/v1/admin/*`):** Protected by `ADMIN_TOKEN` for CRUD on storage connections, apps, API keys (SHA-256 hash + 2-key rotation), and presets (with YAML import/export)
 
-## V2.2 — Img Studio (Embedded Web App)
-- [ ] **Frontend workspace & embed:** Scaffold `web/` (React + Vite + Tailwind), build in Docker multi-stage, and serve under `/studio` via `go:embed` when `STUDIO_ENABLED=true`
-- [ ] **First-Run Wizard:** 3-step onboarding (*Connect Bucket → Create Template → Copy API Key*) when no apps/buckets exist
-- [ ] **Storage Providers & Buckets view:** Provider profile selector, required-fields form, and **Test Connection** action
-- [ ] **Templates (Presets) view:** Visual variant builder (size, fit, gravity, format, quality, `effort`, `strip_metadata`, `keep_original`) with YAML import/export
-- [ ] **Transform Playground view:** Drag-and-drop upload, **Preview** vs **Upload** mode, before/after comparison, byte-savings breakdown, copyable URLs, and code snippets (`curl`, `fetch`, TS SDK)
-- [ ] **Apps & Keys view:** Create/rotate API keys and inspect recent request metrics (`status`, `process_ms`, `upload_ms`, byte savings)
+## V2.2 — Img Studio (Embedded Web App) [DONE]
+- [x] **Frontend workspace & embed:** Scaffold `web/` (React + Vite + Tailwind), build in Docker multi-stage, and serve under `/studio` via `go:embed` when `STUDIO_ENABLED=true`
+- [x] **First-Run Wizard:** 3-step onboarding (*Connect Bucket → Create Template → Copy API Key*) when no apps/buckets exist
+- [x] **Storage Providers & Buckets view:** Provider profile selector, required-fields form, and **Test Connection** action
+- [x] **Templates (Presets) view:** Visual variant builder (size, fit, gravity, format, quality, `effort`, `strip_metadata`, `keep_original`) with YAML import/export
+- [x] **Transform Playground view:** Drag-and-drop upload, **Preview** vs **Upload** mode, before/after comparison, byte-savings breakdown, copyable URLs, and code snippets (`curl`, `fetch`, TS SDK)
+- [x] **Apps & Keys view:** Create/rotate API keys and inspect recent request metrics (`status`, `process_ms`, `upload_ms`, byte savings)
 
-## V2.3 — Distribution, SDK & Online Documentation
-- [ ] **GHCR container publishing:** GitHub Actions workflow for multi-arch (`linux/amd64`, `linux/arm64`) images
-- [ ] **1-Click Deploy templates:** Add `railway.json` (with volume), `fly.toml`, and `docker-compose.prod.yml`
-- [ ] **TypeScript SDK (`packages/sdk-ts`):** Zero-dependency `fetch` + `FormData` client typed from `openapi.yaml` (`upload`, `preview`, `listPresets`, `delete`)
-- [ ] **Online Docs (`docs-site/`):** Starlight (Astro) site with split quickstarts, interactive OpenAPI reference, storage provider guides, and tuning docs
+## V2.3 — Distribution, SDK & Online Documentation [DONE]
+- [x] **GHCR container publishing:** GitHub Actions workflow for multi-arch (`linux/amd64`, `linux/arm64`) images
+- [x] **1-Click Deploy templates:** Add `railway.json` (with volume), `fly.toml`, and `docker-compose.prod.yml`
+- [x] **TypeScript SDK (`packages/sdk-ts`):** Zero-dependency `fetch` + `FormData` client typed from `openapi.yaml` (`upload`, `preview`, `listPresets`, `delete`)
+- [x] **Online Docs (`docs-site/`):** Starlight (Astro) site with split quickstarts, interactive OpenAPI reference, storage provider guides, and tuning docs
 
 ## V2.4 — SaaS Scale *(On Demand)*
 - [ ] **PostgreSQL `ConfigStore`:** Multi-replica config store implementation

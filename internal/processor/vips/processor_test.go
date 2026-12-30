@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math/rand"
 	"os"
 	"strconv"
 	"strings"
@@ -326,6 +327,62 @@ func TestTransformExifAutoOrientAndMetadata(t *testing.T) {
 			t.Fatalf("expected exif-ifd0-Make containing %q, got %q (err=%v)", "TestCam", makeVal, err)
 		}
 	})
+}
+
+func TestTransformQualityAffectsOutputSize(t *testing.T) {
+	proc := vips.New(2)
+	defer proc.Close()
+	ctx := context.Background()
+
+	// Build a deterministic 280x180 textured RGB JPEG (~13 KB).
+	const w, h = 280, 180
+	raw := make([]byte, w*h*3)
+	rng := rand.New(rand.NewSource(42))
+	for y := range h {
+		for x := range w {
+			i := (y*w + x) * 3
+			raw[i] = byte((x*255/w + rng.Intn(40)) % 256)
+			raw[i+1] = byte((y*255/h + rng.Intn(40)) % 256)
+			raw[i+2] = byte(((x+y)*127/(w+h) + rng.Intn(40)) % 256)
+		}
+	}
+	base, err := vips816.NewImageFromMemory(raw, w, h, 3)
+	if err != nil {
+		t.Fatalf("NewImageFromMemory: %v", err)
+	}
+	defer base.Close()
+
+	src, err := base.JpegsaveBuffer(&vips816.JpegsaveBufferOptions{Q: 75, OptimizeCoding: true})
+	if err != nil {
+		t.Fatalf("JpegsaveBuffer: %v", err)
+	}
+
+	for _, format := range []string{"avif", "webp", "jpeg"} {
+		t.Run(format, func(t *testing.T) {
+			low, err := proc.Transform(ctx, src, domain.ImageMeta{}, domain.VariantSpec{
+				Name: "low", Width: 800, Height: 800, Fit: "inside", Format: format, Quality: 40,
+			})
+			if err != nil {
+				t.Fatalf("Transform(%s, q=40): %v", format, err)
+			}
+			mid, err := proc.Transform(ctx, src, domain.ImageMeta{}, domain.VariantSpec{
+				Name: "mid", Width: 800, Height: 800, Fit: "inside", Format: format, Quality: 80,
+			})
+			if err != nil {
+				t.Fatalf("Transform(%s, q=80): %v", format, err)
+			}
+			high, err := proc.Transform(ctx, src, domain.ImageMeta{}, domain.VariantSpec{
+				Name: "high", Width: 800, Height: 800, Fit: "inside", Format: format, Quality: 100,
+			})
+			if err != nil {
+				t.Fatalf("Transform(%s, q=100): %v", format, err)
+			}
+			if !(low.SizeBytes < mid.SizeBytes && mid.SizeBytes < high.SizeBytes) {
+				t.Fatalf("%s: expected strictly increasing size with quality, got q40=%d q80=%d q100=%d",
+					format, low.SizeBytes, mid.SizeBytes, high.SizeBytes)
+			}
+		})
+	}
 }
 
 func TestTransformMemoryStability(t *testing.T) {

@@ -35,6 +35,11 @@ type Runtime struct {
 	MaxConcurrentJobs int
 	MaxQueueWait      time.Duration
 	AllowedOrigins    []string
+	StorageDriver     string
+	SQLitePath        string
+	MasterKey         string
+	AdminToken        string
+	StudioEnabled     bool
 }
 
 type Store struct {
@@ -60,6 +65,10 @@ func LoadRuntimeFromEnv() (Runtime, error) {
 	if err != nil {
 		return Runtime{}, err
 	}
+	studioEnabled, err := envBool("STUDIO_ENABLED", false)
+	if err != nil {
+		return Runtime{}, err
+	}
 
 	return Runtime{
 		Port:              envString("PORT", "8080"),
@@ -68,7 +77,21 @@ func LoadRuntimeFromEnv() (Runtime, error) {
 		MaxConcurrentJobs: maxJobs,
 		MaxQueueWait:      queueWait,
 		AllowedOrigins:    envCSV("ALLOWED_ORIGINS"),
+		StorageDriver:     strings.ToLower(envString("STORAGE_DRIVER", "env")),
+		SQLitePath:        envString("SQLITE_PATH", "/data/img-delivery.db"),
+		MasterKey:         strings.TrimSpace(os.Getenv("MASTER_KEY")),
+		AdminToken:        firstNonEmptyEnv("ADMIN_TOKEN", "STUDIO_ADMIN_TOKEN"),
+		StudioEnabled:     studioEnabled,
 	}, nil
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func envCSV(key string) []string {
@@ -196,16 +219,26 @@ func validateApp(app *domain.AppConfig) ([][32]byte, error) {
 	return hashes, nil
 }
 
+// ValidateSegment checks that s is a safe path/identifier segment.
+func ValidateSegment(s string) bool {
+	return segmentRe.MatchString(s)
+}
+
+// ValidatePreset validates a preset configuration.
+func ValidatePreset(p domain.PresetConfig) error {
+	return validateVariants(p.Variants)
+}
+
 func validatePreset(p domain.PresetConfig) error {
-	return validateVariants(p.Variants, true)
+	return ValidatePreset(p)
 }
 
 // ValidateDynamicVariants validates request-supplied variant specs.
 func ValidateDynamicVariants(variants []domain.VariantSpec) error {
-	return validateVariants(variants, false)
+	return validateVariants(variants)
 }
 
-func validateVariants(variants []domain.VariantSpec, requireDims bool) error {
+func validateVariants(variants []domain.VariantSpec) error {
 	if len(variants) == 0 || len(variants) > maxVariantsPerPreset {
 		return fmt.Errorf("variants count must be between 1 and %d", maxVariantsPerPreset)
 	}
@@ -221,9 +254,6 @@ func validateVariants(variants []domain.VariantSpec, requireDims bool) error {
 
 		if v.Width < 0 || v.Height < 0 || v.Width > maxVariantDimension || v.Height > maxVariantDimension {
 			return fmt.Errorf("variant %q dimensions must be 0..%d", v.Name, maxVariantDimension)
-		}
-		if requireDims && v.Width <= 0 && v.Height <= 0 {
-			return fmt.Errorf("variant %q requires width or height > 0", v.Name)
 		}
 		if !slices.Contains(validFits, v.Fit) {
 			return fmt.Errorf("variant %q has invalid fit %q", v.Name, v.Fit)
@@ -297,4 +327,16 @@ func envDuration(key string, fallback time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%w: %s must be a positive duration", domain.ErrInvalidConfig, key)
 	}
 	return d, nil
+}
+
+func envBool(key string, fallback bool) (bool, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%w: %s must be a boolean", domain.ErrInvalidConfig, key)
+	}
+	return b, nil
 }

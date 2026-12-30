@@ -22,6 +22,7 @@ type Client interface {
 	PutObject(ctx context.Context, params *s3.PutObjectInput, optFns ...func(*s3.Options)) (*s3.PutObjectOutput, error)
 	DeleteObjects(ctx context.Context, params *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectsOutput, error)
 	ListObjectsV2(ctx context.Context, params *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
+	HeadBucket(ctx context.Context, params *s3.HeadBucketInput, optFns ...func(*s3.Options)) (*s3.HeadBucketOutput, error)
 }
 
 // Config holds S3/R2 connection settings.
@@ -37,28 +38,38 @@ type Uploader struct {
 	client Client
 }
 
-// LoadConfigFromEnv reads S3/R2 configuration from environment variables.
+// LoadConfigFromEnv reads object storage configuration from STORAGE_* environment
+// variables, falling back to legacy S3_* names for backwards compatibility.
 func LoadConfigFromEnv() (Config, error) {
-	accessKey := strings.TrimSpace(os.Getenv("S3_ACCESS_KEY_ID"))
+	accessKey := firstNonEmptyEnv("STORAGE_ACCESS_KEY_ID", "S3_ACCESS_KEY_ID")
 	if accessKey == "" {
-		return Config{}, fmt.Errorf("%w: S3_ACCESS_KEY_ID is required", domain.ErrInvalidConfig)
+		return Config{}, fmt.Errorf("%w: STORAGE_ACCESS_KEY_ID is required", domain.ErrInvalidConfig)
 	}
-	secretKey := strings.TrimSpace(os.Getenv("S3_SECRET_ACCESS_KEY"))
+	secretKey := firstNonEmptyEnv("STORAGE_SECRET_ACCESS_KEY", "S3_SECRET_ACCESS_KEY")
 	if secretKey == "" {
-		return Config{}, fmt.Errorf("%w: S3_SECRET_ACCESS_KEY is required", domain.ErrInvalidConfig)
+		return Config{}, fmt.Errorf("%w: STORAGE_SECRET_ACCESS_KEY is required", domain.ErrInvalidConfig)
 	}
 
-	region := strings.TrimSpace(os.Getenv("S3_REGION"))
+	region := firstNonEmptyEnv("STORAGE_REGION", "S3_REGION")
 	if region == "" {
 		region = "auto"
 	}
 
 	return Config{
-		Endpoint:        strings.TrimSpace(os.Getenv("S3_ENDPOINT")),
+		Endpoint:        firstNonEmptyEnv("STORAGE_ENDPOINT", "S3_ENDPOINT"),
 		Region:          region,
 		AccessKeyID:     accessKey,
 		SecretAccessKey: secretKey,
 	}, nil
+}
+
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // NewFromEnv constructs an Uploader from S3_* environment variables.
@@ -67,10 +78,22 @@ func NewFromEnv(ctx context.Context) (*Uploader, error) {
 	if err != nil {
 		return nil, err
 	}
+	return NewFromConfig(ctx, cfg)
+}
+
+// NewFromConfig constructs an Uploader from an explicit Config.
+func NewFromConfig(ctx context.Context, cfg Config) (*Uploader, error) {
+	if strings.TrimSpace(cfg.AccessKeyID) == "" || strings.TrimSpace(cfg.SecretAccessKey) == "" {
+		return nil, fmt.Errorf("%w: s3 access_key_id and secret_access_key are required", domain.ErrInvalidConfig)
+	}
+	region := strings.TrimSpace(cfg.Region)
+	if region == "" {
+		region = "auto"
+	}
 
 	awsCfg, err := awsconfig.LoadDefaultConfig(
 		ctx,
-		awsconfig.WithRegion(cfg.Region),
+		awsconfig.WithRegion(region),
 		awsconfig.WithCredentialsProvider(
 			credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, ""),
 		),
@@ -163,6 +186,35 @@ func (u *Uploader) DeletePrefix(ctx context.Context, bucket, prefix string) (int
 	}
 
 	return deleted, nil
+}
+
+// TestConnection verifies bucket access via HeadBucket and optionally a dry write/delete probe.
+func (u *Uploader) TestConnection(ctx context.Context, bucket string, dryWrite bool) error {
+	if u.client == nil {
+		return fmt.Errorf("%w: s3 client is not configured", domain.ErrStorageUpload)
+	}
+	if strings.TrimSpace(bucket) == "" {
+		return fmt.Errorf("%w: bucket is required", domain.ErrInvalidConfig)
+	}
+	if _, err := u.client.HeadBucket(ctx, &s3.HeadBucketInput{
+		Bucket: aws.String(bucket),
+	}); err != nil {
+		return fmt.Errorf("%w: head bucket %q: %v", domain.ErrStorageUpload, bucket, err)
+	}
+	if !dryWrite {
+		return nil
+	}
+
+	probeKey := ".img-delivery-healthcheck"
+	if err := u.Upload(ctx, domain.UploadObject{
+		Bucket:      bucket,
+		Key:         probeKey,
+		Data:        []byte("ok"),
+		ContentType: "text/plain",
+	}); err != nil {
+		return err
+	}
+	return u.DeleteBatch(ctx, bucket, []string{probeKey})
 }
 
 // DeleteBatch performs best-effort deletion of keys in batches of up to 1000 objects.

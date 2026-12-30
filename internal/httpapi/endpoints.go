@@ -36,13 +36,24 @@ type deleteAssetResponse struct {
 func (s *Server) authenticateAndRateLimit(w http.ResponseWriter, r *http.Request, reqID string) (domain.AppConfig, bool) {
 	app, ok := s.authenticate(r)
 	if !ok {
-		s.logRequest(reqID, "", "", http.StatusUnauthorized, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			Status:       http.StatusUnauthorized,
+			ErrorCode:    "UNAUTHORIZED",
+			ErrorMessage: "Missing or invalid Bearer API key",
+		})
 		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Missing or invalid Bearer API key", reqID)
 		return domain.AppConfig{}, false
 	}
 	if !s.allowRate(app) {
 		w.Header().Set("Retry-After", "1")
-		s.logRequest(reqID, app.ID, "", http.StatusTooManyRequests, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			Status:       http.StatusTooManyRequests,
+			ErrorCode:    "RATE_LIMIT_EXCEEDED",
+			ErrorMessage: "Rate limit exceeded for application",
+		})
 		writeError(w, http.StatusTooManyRequests, "RATE_LIMIT_EXCEEDED", "Rate limit exceeded for application", reqID)
 		return domain.AppConfig{}, false
 	}
@@ -61,7 +72,12 @@ func (s *Server) handleListPresets(w http.ResponseWriter, r *http.Request) {
 		presets = map[string]domain.PresetConfig{}
 	}
 
-	s.logRequest(reqID, app.ID, "", http.StatusOK, 0, 0, 0, 0, len(presets))
+	s.logHTTPRequest(r, RequestMetric{
+		RequestID: reqID,
+		AppID:     app.ID,
+		Status:    http.StatusOK,
+		Variants:  len(presets),
+	})
 	writeJSON(w, http.StatusOK, listPresetsResponse{
 		RequestID: reqID,
 		AppID:     app.ID,
@@ -85,20 +101,38 @@ func (s *Server) prepareImageRequest(w http.ResponseWriter, r *http.Request, req
 	}
 
 	if r.ContentLength > domain.MaxUploadBytes {
-		s.logRequest(reqID, app.ID, "", http.StatusRequestEntityTooLarge, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			Status:       http.StatusRequestEntityTooLarge,
+			ErrorCode:    "PAYLOAD_TOO_LARGE",
+			ErrorMessage: "Upload exceeds 20 MB limit",
+		})
 		writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Upload exceeds 20 MB limit", reqID)
 		return preparedImageRequest{}, nil, false
 	}
 
 	acquired, err := s.acquireSlot(r.Context())
 	if err != nil {
-		s.logRequest(reqID, app.ID, "", http.StatusGatewayTimeout, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			Status:       http.StatusGatewayTimeout,
+			ErrorCode:    "PROCESSING_TIMEOUT",
+			ErrorMessage: "Request cancelled while waiting for capacity",
+		})
 		writeError(w, http.StatusGatewayTimeout, "PROCESSING_TIMEOUT", "Request cancelled while waiting for capacity", reqID)
 		return preparedImageRequest{}, nil, false
 	}
 	if !acquired {
 		w.Header().Set("Retry-After", "1")
-		s.logRequest(reqID, app.ID, "", http.StatusServiceUnavailable, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			Status:       http.StatusServiceUnavailable,
+			ErrorCode:    "SERVICE_OVERLOADED",
+			ErrorMessage: "Server is busy; retry shortly",
+		})
 		writeError(w, http.StatusServiceUnavailable, "SERVICE_OVERLOADED", "Server is busy; retry shortly", reqID)
 		return preparedImageRequest{}, nil, false
 	}
@@ -111,7 +145,17 @@ func (s *Server) prepareImageRequest(w http.ResponseWriter, r *http.Request, req
 	_ = rc.SetReadDeadline(time.Time{})
 	if status != 0 {
 		s.releaseSlot()
-		s.logRequest(reqID, app.ID, fields.preset, status, 0, 0, 0, len(fileBytes), 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			Preset:       fields.preset,
+			AssetID:      fields.assetID,
+			PathPrefix:   fields.pathPrefix,
+			Status:       status,
+			ErrorCode:    code,
+			ErrorMessage: msg,
+			BytesIn:      len(fileBytes),
+		})
 		writeError(w, status, code, msg, reqID)
 		return preparedImageRequest{}, nil, false
 	}
@@ -119,14 +163,34 @@ func (s *Server) prepareImageRequest(w http.ResponseWriter, r *http.Request, req
 	presetLabel, preset, status, code, msg := s.resolvePresetConfig(app.ID, fields)
 	if status != 0 {
 		s.releaseSlot()
-		s.logRequest(reqID, app.ID, presetLabel, status, 0, 0, 0, len(fileBytes), 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			Preset:       presetLabel,
+			AssetID:      fields.assetID,
+			PathPrefix:   fields.pathPrefix,
+			Status:       status,
+			ErrorCode:    code,
+			ErrorMessage: msg,
+			BytesIn:      len(fileBytes),
+		})
 		writeError(w, status, code, msg, reqID)
 		return preparedImageRequest{}, nil, false
 	}
 
 	if s.pipeline == nil {
 		s.releaseSlot()
-		s.logRequest(reqID, app.ID, presetLabel, http.StatusInternalServerError, 0, 0, 0, len(fileBytes), 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			Preset:       presetLabel,
+			AssetID:      fields.assetID,
+			PathPrefix:   fields.pathPrefix,
+			Status:       http.StatusInternalServerError,
+			ErrorCode:    "INTERNAL_ERROR",
+			ErrorMessage: "Image pipeline is not configured",
+			BytesIn:      len(fileBytes),
+		})
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Image pipeline is not configured", reqID)
 		return preparedImageRequest{}, nil, false
 	}
@@ -159,12 +223,38 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		errStatus, errCode, errMsg := mapPipelineError(err)
-		s.logRequest(reqID, prepared.app.ID, prepared.presetLabel, errStatus, 0, 0, 0, len(prepared.fileBytes), 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        prepared.app.ID,
+			Preset:       prepared.presetLabel,
+			AssetID:      prepared.assetID,
+			PathPrefix:   prepared.pathPrefix,
+			Status:       errStatus,
+			ErrorCode:    errCode,
+			ErrorMessage: errMsg,
+			BytesIn:      len(prepared.fileBytes),
+		})
 		writeError(w, errStatus, errCode, errMsg, reqID)
 		return
 	}
 
-	s.logRequest(reqID, prepared.app.ID, prepared.presetLabel, http.StatusOK, res.ProcessMS, 0, res.DurationMS, len(prepared.fileBytes), len(res.Variants))
+	var bytesOut int
+	for _, v := range res.Variants {
+		bytesOut += v.SizeBytes
+	}
+	s.logHTTPRequest(r, RequestMetric{
+		RequestID:  reqID,
+		AppID:      prepared.app.ID,
+		Preset:     prepared.presetLabel,
+		AssetID:    prepared.assetID,
+		PathPrefix: prepared.pathPrefix,
+		Status:     http.StatusOK,
+		ProcessMS:  res.ProcessMS,
+		TotalMS:    res.DurationMS,
+		BytesIn:    len(prepared.fileBytes),
+		BytesOut:   bytesOut,
+		Variants:   len(res.Variants),
+	})
 	writeJSON(w, http.StatusOK, previewResponse{
 		RequestID:  reqID,
 		AppID:      prepared.app.ID,
@@ -185,20 +275,43 @@ func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 
 	assetID := strings.TrimSpace(r.PathValue("asset_id"))
 	if !assetIDRe.MatchString(assetID) {
-		s.logRequest(reqID, app.ID, "", http.StatusBadRequest, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			AssetID:      assetID,
+			Status:       http.StatusBadRequest,
+			ErrorCode:    "BAD_REQUEST",
+			ErrorMessage: "Invalid asset_id format",
+		})
 		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid asset_id format", reqID)
 		return
 	}
 
 	pathPrefix := strings.TrimSpace(r.URL.Query().Get("path_prefix"))
 	if pathPrefix != "" && !isValidPathPrefix(pathPrefix) {
-		s.logRequest(reqID, app.ID, "", http.StatusBadRequest, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			AssetID:      assetID,
+			PathPrefix:   pathPrefix,
+			Status:       http.StatusBadRequest,
+			ErrorCode:    "BAD_REQUEST",
+			ErrorMessage: "Invalid path_prefix format",
+		})
 		writeError(w, http.StatusBadRequest, "BAD_REQUEST", "Invalid path_prefix format", reqID)
 		return
 	}
 
 	if s.pipeline == nil {
-		s.logRequest(reqID, app.ID, "", http.StatusInternalServerError, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			AssetID:      assetID,
+			PathPrefix:   pathPrefix,
+			Status:       http.StatusInternalServerError,
+			ErrorCode:    "INTERNAL_ERROR",
+			ErrorMessage: "Image pipeline is not configured",
+		})
 		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Image pipeline is not configured", reqID)
 		return
 	}
@@ -209,12 +322,27 @@ func (s *Server) handleDeleteAsset(w http.ResponseWriter, r *http.Request) {
 	deleted, err := s.pipeline.DeleteAsset(delCtx, app, pathPrefix, assetID)
 	if err != nil {
 		errStatus, errCode, errMsg := mapPipelineError(err)
-		s.logRequest(reqID, app.ID, "", errStatus, 0, 0, 0, 0, 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        app.ID,
+			AssetID:      assetID,
+			PathPrefix:   pathPrefix,
+			Status:       errStatus,
+			ErrorCode:    errCode,
+			ErrorMessage: errMsg,
+		})
 		writeError(w, errStatus, errCode, errMsg, reqID)
 		return
 	}
 
-	s.logRequest(reqID, app.ID, "", http.StatusOK, 0, 0, 0, 0, deleted)
+	s.logHTTPRequest(r, RequestMetric{
+		RequestID:  reqID,
+		AppID:      app.ID,
+		AssetID:    assetID,
+		PathPrefix: pathPrefix,
+		Status:     http.StatusOK,
+		Variants:   deleted,
+	})
 	writeJSON(w, http.StatusOK, deleteAssetResponse{
 		RequestID:    reqID,
 		AppID:        app.ID,

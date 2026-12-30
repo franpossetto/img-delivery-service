@@ -15,12 +15,14 @@ import (
 const (
 	maxConcurrentUploads = 4
 	rollbackTimeout      = 5 * time.Second
+	maxStepTimeout       = 30 * time.Second
 )
 
-// Service orchestrates image validation, sequential transformation, and parallel upload.
+// Service orchestrates image validation, asset steps, sequential transformation, and parallel upload.
 type Service struct {
-	proc  domain.ImageProcessor
-	store domain.StorageUploader
+	proc     domain.ImageProcessor
+	resolver domain.UploaderResolver
+	steps    map[string]domain.StepRunner
 }
 
 // ProcessInput contains all validated parameters required to process an upload.
@@ -46,6 +48,7 @@ type UploadedVariant struct {
 // ProcessResult holds the uploaded variants and stage timings.
 type ProcessResult struct {
 	Variants   []UploadedVariant
+	StepsMS    int64
 	ProcessMS  int64
 	UploadMS   int64
 	DurationMS int64
@@ -72,35 +75,76 @@ type PreviewVariant struct {
 type PreviewResult struct {
 	Source     domain.ImageMeta `json:"source"`
 	Variants   []PreviewVariant `json:"variants"`
+	StepsMS    int64            `json:"steps_ms"`
 	ProcessMS  int64            `json:"process_ms"`
 	DurationMS int64            `json:"duration_ms"`
 }
 
-// New constructs a pipeline Service.
+// New constructs a pipeline Service with a single static StorageUploader.
 func New(proc domain.ImageProcessor, store domain.StorageUploader) *Service {
 	return &Service{
-		proc:  proc,
-		store: store,
+		proc: proc,
+		resolver: staticResolver{
+			store: store,
+		},
 	}
+}
+
+// NewWithResolver constructs a pipeline Service that resolves uploaders per app.
+func NewWithResolver(proc domain.ImageProcessor, resolver domain.UploaderResolver) *Service {
+	return &Service{
+		proc:     proc,
+		resolver: resolver,
+	}
+}
+
+// WithSteps registers pre-fan-out AssetStep runners keyed by step type.
+func (s *Service) WithSteps(runners map[string]domain.StepRunner) *Service {
+	if len(runners) == 0 {
+		s.steps = nil
+		return s
+	}
+	copied := make(map[string]domain.StepRunner, len(runners))
+	for k, v := range runners {
+		if v != nil {
+			copied[k] = v
+		}
+	}
+	s.steps = copied
+	return s
+}
+
+type staticResolver struct {
+	store domain.StorageUploader
+}
+
+func (r staticResolver) ResolveUploader(_ context.Context, _ domain.AppConfig) (domain.StorageUploader, error) {
+	if r.store == nil {
+		return nil, fmt.Errorf("%w: storage uploader is not configured", domain.ErrStorageUpload)
+	}
+	return r.store, nil
 }
 
 // Process validates, transforms sequentially, and uploads variants concurrently with rollback on failure.
 func (s *Service) Process(ctx context.Context, input ProcessInput) (ProcessResult, error) {
 	totalStart := time.Now()
 
-	meta, err := s.proc.Probe(ctx, input.Data)
+	uploader, err := s.resolver.ResolveUploader(ctx, input.App)
+	if err != nil {
+		return ProcessResult{}, fmt.Errorf("%w: %v", domain.ErrStorageUpload, err)
+	}
+
+	originalMeta, err := s.proc.Probe(ctx, input.Data)
 	if err != nil {
 		return ProcessResult{}, err
 	}
 
-	specs := make([]domain.VariantSpec, 0, len(input.Preset.Variants)+1)
-	specs = append(specs, input.Preset.Variants...)
-	if input.Preset.KeepOriginal {
-		specs = append(specs, domain.VariantSpec{
-			Name:   "original",
-			Format: "original",
-		})
+	assetCtx, stepsMS, err := s.runAssetSteps(ctx, input.Data, originalMeta, input.Preset.Steps)
+	if err != nil {
+		return ProcessResult{}, err
 	}
+
+	specs := expandSpecs(input.Preset)
 
 	uploadCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -128,8 +172,13 @@ func (s *Service) Process(ctx context.Context, input ProcessInput) (ProcessResul
 			break
 		}
 
+		srcData, srcMeta := assetCtx.Data, assetCtx.Meta
+		if spec.Format == "original" {
+			srcData, srcMeta = assetCtx.Original, originalMeta
+		}
+
 		tStart := time.Now()
-		variant, err := s.proc.Transform(uploadCtx, input.Data, meta, spec)
+		variant, err := s.proc.Transform(uploadCtx, srcData, srcMeta, spec)
 		processDur += time.Since(tStart)
 		if err != nil {
 			transformErr = err
@@ -176,7 +225,7 @@ func (s *Service) Process(ctx context.Context, input ProcessInput) (ProcessResul
 				return
 			}
 
-			if err := s.store.Upload(uploadCtx, o); err != nil {
+			if err := uploader.Upload(uploadCtx, o); err != nil {
 				mu.Lock()
 				if firstUpload == nil {
 					firstUpload = err
@@ -203,7 +252,7 @@ func (s *Service) Process(ctx context.Context, input ProcessInput) (ProcessResul
 		if len(uploadedKeys) > 0 {
 			rollbackCtx, rollbackCancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 			defer rollbackCancel()
-			_ = s.store.DeleteBatch(rollbackCtx, input.App.Storage.Bucket, uploadedKeys)
+			_ = uploader.DeleteBatch(rollbackCtx, input.App.Storage.Bucket, uploadedKeys)
 		}
 		if firstUpload != nil {
 			return ProcessResult{}, fmt.Errorf("%w: %v", domain.ErrStorageUpload, firstUpload)
@@ -213,6 +262,7 @@ func (s *Service) Process(ctx context.Context, input ProcessInput) (ProcessResul
 
 	return ProcessResult{
 		Variants:   variants,
+		StepsMS:    stepsMS,
 		ProcessMS:  processDur.Milliseconds(),
 		UploadMS:   uploadMS,
 		DurationMS: time.Since(totalStart).Milliseconds(),
@@ -223,7 +273,12 @@ func (s *Service) Process(ctx context.Context, input ProcessInput) (ProcessResul
 func (s *Service) Preview(ctx context.Context, input PreviewInput) (PreviewResult, error) {
 	totalStart := time.Now()
 
-	meta, err := s.proc.Probe(ctx, input.Data)
+	originalMeta, err := s.proc.Probe(ctx, input.Data)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+
+	assetCtx, stepsMS, err := s.runAssetSteps(ctx, input.Data, originalMeta, input.Preset.Steps)
 	if err != nil {
 		return PreviewResult{}, err
 	}
@@ -233,7 +288,12 @@ func (s *Service) Preview(ctx context.Context, input PreviewInput) (PreviewResul
 	processStart := time.Now()
 
 	for _, spec := range specs {
-		variant, err := s.proc.Transform(ctx, input.Data, meta, spec)
+		srcData, srcMeta := assetCtx.Data, assetCtx.Meta
+		if spec.Format == "original" {
+			srcData, srcMeta = assetCtx.Original, originalMeta
+		}
+
+		variant, err := s.proc.Transform(ctx, srcData, srcMeta, spec)
 		if err != nil {
 			return PreviewResult{}, err
 		}
@@ -249,17 +309,95 @@ func (s *Service) Preview(ctx context.Context, input PreviewInput) (PreviewResul
 	}
 
 	return PreviewResult{
-		Source:     meta,
+		Source:     originalMeta,
 		Variants:   variants,
+		StepsMS:    stepsMS,
 		ProcessMS:  time.Since(processStart).Milliseconds(),
 		DurationMS: time.Since(totalStart).Milliseconds(),
 	}, nil
 }
 
+func hasEnabledSteps(steps []domain.AssetStep) bool {
+	for _, step := range steps {
+		if step.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) runAssetSteps(ctx context.Context, data []byte, meta domain.ImageMeta, steps []domain.AssetStep) (domain.AssetContext, int64, error) {
+	assetCtx := domain.AssetContext{
+		Original: data,
+		Data:     data,
+		Meta:     meta,
+	}
+	if !hasEnabledSteps(steps) {
+		return assetCtx, 0, nil
+	}
+
+	stepsStart := time.Now()
+	for _, step := range steps {
+		if !step.Enabled {
+			continue
+		}
+
+		prevData := assetCtx.Data
+		assetCtx.Mutated = false
+
+		err := s.executeAssetStep(ctx, &assetCtx, step)
+		if err != nil {
+			if step.OnError == domain.StepOnErrorSkip && ctx.Err() == nil {
+				assetCtx.Data = prevData
+				assetCtx.Mutated = false
+				continue
+			}
+			return domain.AssetContext{}, 0, err
+		}
+
+		if assetCtx.Mutated {
+			prevData = nil
+			newMeta, err := s.proc.Probe(ctx, assetCtx.Data)
+			if err != nil {
+				return domain.AssetContext{}, 0, err
+			}
+			assetCtx.Meta = newMeta
+			assetCtx.Mutated = false
+		}
+		_ = prevData
+	}
+
+	return assetCtx, time.Since(stepsStart).Milliseconds(), nil
+}
+
+func (s *Service) executeAssetStep(ctx context.Context, assetCtx *domain.AssetContext, step domain.AssetStep) error {
+	runner, ok := s.steps[step.Type]
+	if !ok {
+		return fmt.Errorf("%w: unknown asset step type %q", domain.ErrInvalidConfig, step.Type)
+	}
+
+	stepCtx := ctx
+	if step.TimeoutMS > 0 {
+		timeout := time.Duration(step.TimeoutMS) * time.Millisecond
+		if timeout > maxStepTimeout {
+			timeout = maxStepTimeout
+		}
+		var cancel context.CancelFunc
+		stepCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+
+	return runner.Run(stepCtx, assetCtx, step)
+}
+
 // DeleteAsset removes all variants for an asset inside the app's configured prefix.
 func (s *Service) DeleteAsset(ctx context.Context, app domain.AppConfig, pathPrefix, assetID string) (int, error) {
+	uploader, err := s.resolver.ResolveUploader(ctx, app)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", domain.ErrStorageUpload, err)
+	}
 	prefix := buildAssetPrefix(app.Storage.Prefix, pathPrefix, assetID)
-	deleted, err := s.store.DeletePrefix(ctx, app.Storage.Bucket, prefix)
+	deleted, err := uploader.DeletePrefix(ctx, app.Storage.Bucket, prefix)
 	if err != nil {
 		return deleted, fmt.Errorf("%w: %v", domain.ErrStorageUpload, err)
 	}

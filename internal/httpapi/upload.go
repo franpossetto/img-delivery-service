@@ -81,12 +81,39 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		errStatus, errCode, errMsg := mapPipelineError(err)
-		s.logRequest(reqID, prepared.app.ID, prepared.presetLabel, errStatus, 0, 0, 0, len(prepared.fileBytes), 0)
+		s.logHTTPRequest(r, RequestMetric{
+			RequestID:    reqID,
+			AppID:        prepared.app.ID,
+			Preset:       prepared.presetLabel,
+			AssetID:      prepared.assetID,
+			PathPrefix:   prepared.pathPrefix,
+			Status:       errStatus,
+			ErrorCode:    errCode,
+			ErrorMessage: errMsg,
+			BytesIn:      len(prepared.fileBytes),
+		})
 		writeError(w, errStatus, errCode, errMsg, reqID)
 		return
 	}
 
-	s.logRequest(reqID, prepared.app.ID, prepared.presetLabel, http.StatusOK, res.ProcessMS, res.UploadMS, res.DurationMS, len(prepared.fileBytes), len(res.Variants))
+	var bytesOut int
+	for _, v := range res.Variants {
+		bytesOut += v.SizeBytes
+	}
+	s.logHTTPRequest(r, RequestMetric{
+		RequestID:  reqID,
+		AppID:      prepared.app.ID,
+		Preset:     prepared.presetLabel,
+		AssetID:    prepared.assetID,
+		PathPrefix: prepared.pathPrefix,
+		Status:     http.StatusOK,
+		ProcessMS:  res.ProcessMS,
+		UploadMS:   res.UploadMS,
+		TotalMS:    res.DurationMS,
+		BytesIn:    len(prepared.fileBytes),
+		BytesOut:   bytesOut,
+		Variants:   len(res.Variants),
+	})
 	writeJSON(w, http.StatusOK, uploadResponse{
 		RequestID:  reqID,
 		AppID:      prepared.app.ID,
@@ -342,18 +369,4 @@ func mapPipelineError(err error) (int, string, string) {
 	default:
 		return http.StatusInternalServerError, "INTERNAL_ERROR", "Internal processing error"
 	}
-}
-
-func (s *Server) logRequest(reqID, appID, preset string, status int, processMS, uploadMS, totalMS int64, bytesIn, variants int) {
-	s.logger.Info("http request",
-		"request_id", reqID,
-		"app_id", appID,
-		"preset", preset,
-		"status", status,
-		"process_ms", processMS,
-		"upload_ms", uploadMS,
-		"total_ms", totalMS,
-		"bytes_in", bytesIn,
-		"variants", variants,
-	)
 }

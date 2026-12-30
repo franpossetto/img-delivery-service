@@ -21,6 +21,7 @@ type mockClient struct {
 	deleteErr    error
 	listOut      *s3.ListObjectsV2Output
 	listErr      error
+	headErr      error
 }
 
 func (m *mockClient) PutObject(_ context.Context, params *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
@@ -54,6 +55,13 @@ func (m *mockClient) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, 
 		return m.listOut, nil
 	}
 	return &s3.ListObjectsV2Output{}, nil
+}
+
+func (m *mockClient) HeadBucket(_ context.Context, _ *s3.HeadBucketInput, _ ...func(*s3.Options)) (*s3.HeadBucketOutput, error) {
+	if m.headErr != nil {
+		return nil, m.headErr
+	}
+	return &s3.HeadBucketOutput{}, nil
 }
 
 func TestUploaderUpload(t *testing.T) {
@@ -132,21 +140,48 @@ func TestUploaderDeleteBatch(t *testing.T) {
 }
 
 func TestLoadConfigFromEnv(t *testing.T) {
-	t.Setenv("S3_ACCESS_KEY_ID", "ak")
-	t.Setenv("S3_SECRET_ACCESS_KEY", "sk")
-	t.Setenv("S3_ENDPOINT", "https://example.r2.cloudflarestorage.com")
-	t.Setenv("S3_REGION", "")
+	t.Run("generic STORAGE_* variables", func(t *testing.T) {
+		t.Setenv("STORAGE_ACCESS_KEY_ID", "ak-generic")
+		t.Setenv("STORAGE_SECRET_ACCESS_KEY", "sk-generic")
+		t.Setenv("STORAGE_ENDPOINT", "https://proj.supabase.co/storage/v1/s3")
+		t.Setenv("STORAGE_REGION", "us-east-1")
 
-	cfg, err := LoadConfigFromEnv()
-	if err != nil {
-		t.Fatalf("LoadConfigFromEnv() error: %v", err)
-	}
-	if cfg.Region != "auto" {
-		t.Fatalf("Region = %q, want auto", cfg.Region)
-	}
-	if cfg.Endpoint != "https://example.r2.cloudflarestorage.com" {
-		t.Fatalf("Endpoint = %q", cfg.Endpoint)
-	}
+		cfg, err := LoadConfigFromEnv()
+		if err != nil {
+			t.Fatalf("LoadConfigFromEnv() error: %v", err)
+		}
+		if cfg.Region != "us-east-1" {
+			t.Fatalf("Region = %q, want us-east-1", cfg.Region)
+		}
+		if cfg.Endpoint != "https://proj.supabase.co/storage/v1/s3" {
+			t.Fatalf("Endpoint = %q", cfg.Endpoint)
+		}
+		if cfg.AccessKeyID != "ak-generic" || cfg.SecretAccessKey != "sk-generic" {
+			t.Fatalf("unexpected credentials")
+		}
+	})
+
+	t.Run("legacy S3_* fallback", func(t *testing.T) {
+		t.Setenv("STORAGE_ACCESS_KEY_ID", "")
+		t.Setenv("STORAGE_SECRET_ACCESS_KEY", "")
+		t.Setenv("STORAGE_ENDPOINT", "")
+		t.Setenv("STORAGE_REGION", "")
+		t.Setenv("S3_ACCESS_KEY_ID", "ak")
+		t.Setenv("S3_SECRET_ACCESS_KEY", "sk")
+		t.Setenv("S3_ENDPOINT", "https://example.r2.cloudflarestorage.com")
+		t.Setenv("S3_REGION", "")
+
+		cfg, err := LoadConfigFromEnv()
+		if err != nil {
+			t.Fatalf("LoadConfigFromEnv() error: %v", err)
+		}
+		if cfg.Region != "auto" {
+			t.Fatalf("Region = %q, want auto", cfg.Region)
+		}
+		if cfg.Endpoint != "https://example.r2.cloudflarestorage.com" {
+			t.Fatalf("Endpoint = %q", cfg.Endpoint)
+		}
+	})
 }
 
 func TestUploaderDeletePrefix(t *testing.T) {

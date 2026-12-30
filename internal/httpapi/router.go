@@ -27,6 +27,8 @@ type Dependencies struct {
 	MaxConcurrentJobs int
 	MaxQueueWait      time.Duration
 	AllowedOrigins    []string
+	AdminToken        string
+	StudioEnabled     bool
 }
 
 // Server handles HTTP requests for health probes and image uploads.
@@ -37,9 +39,13 @@ type Server struct {
 	logger       *slog.Logger
 	sem          chan struct{}
 	maxQueueWait time.Duration
+	adminToken   string
 
 	limitersMu sync.Mutex
 	limiters   map[string]*rate.Limiter
+
+	metricsMu sync.Mutex
+	metrics   []RequestMetric
 }
 
 // NewRouter builds the net/http handler for all V1 routes.
@@ -64,6 +70,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		logger:       logger,
 		sem:          make(chan struct{}, maxJobs),
 		maxQueueWait: queueWait,
+		adminToken:   deps.AdminToken,
 		limiters:     make(map[string]*rate.Limiter),
 	}
 
@@ -74,6 +81,10 @@ func NewRouter(deps Dependencies) http.Handler {
 	mux.HandleFunc("POST /v1/images", s.handleUpload)
 	mux.HandleFunc("POST /v1/images/preview", s.handlePreview)
 	mux.HandleFunc("DELETE /v1/images/{asset_id}", s.handleDeleteAsset)
+	s.registerAdminRoutes(mux)
+	if deps.StudioEnabled {
+		s.registerStudioRoutes(mux)
+	}
 	return withCORS(deps.AllowedOrigins, mux)
 }
 

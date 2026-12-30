@@ -1,6 +1,6 @@
 IMAGE_NAME ?= img-delivery-service:dev
 
-.PHONY: fmt vet test tidy docker-build docker-test docker-run dev-up dev-down
+.PHONY: fmt vet test tidy docker-build docker-build-studio docker-test docker-run dev-up dev-down gen-creds
 
 fmt:
 	gofmt -s -w .
@@ -17,6 +17,9 @@ tidy:
 docker-build:
 	docker build -t $(IMAGE_NAME) .
 
+docker-build-studio:
+	docker build --build-arg WITH_STUDIO=true -t $(IMAGE_NAME)-studio .
+
 docker-test:
 	docker build --target builder -t $(IMAGE_NAME)-builder .
 	docker run --rm $(IMAGE_NAME)-builder sh -c "test -z \"\$$(gofmt -l .)\" && go vet ./... && go test -race ./..."
@@ -26,3 +29,6 @@ dev-up:
 
 dev-down:
 	docker compose down -v
+
+gen-creds:
+	./scripts/gen-creds.sh
