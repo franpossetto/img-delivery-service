@@ -1,145 +1,121 @@
-# API Specification
+# API Reference
 
-**Bottom line:** V1 exposes one authenticated processing endpoint (`POST /v1/images`) and two unauthenticated health probes (`GET /healthz`, `GET /readyz`). All generated objects use immutable S3/R2 keys (`Cache-Control: immutable`) and uniform JSON error envelopes. `DELETE` is intentionally omitted in V1.
-
----
-
-## 1. General Conventions
-
-- **Versioning:** URL path prefix (`/v1/...`). Health endpoints are unversioned.
-- **Authentication:** Required on all `/v1/*` routes via `Authorization: Bearer <API_KEY>`.
-- **Tracing:** Optional `X-Request-ID` header. If omitted, the service generates a UUIDv7 and echoes it in both the response header `X-Request-ID` and JSON body.
-- **Content type:** All responses return `Content-Type: application/json; charset=utf-8`.
+**Bottom Line:** `img-delivery-service` exposes four stdlib `net/http` endpoints centered on `POST /v1/images`. Output behavior (`OUTPUT_MODE=response` vs. `storage`) and authentication (`AUTH_MODE=none` vs. `frontend` vs. `backend`) are controlled via environment variables.
 
 ---
 
-## 2. Endpoints
+## 1. Endpoints Overview
 
-### `POST /v1/images`
+| Method & Path | Purpose | Notes |
+| :--- | :--- | :--- |
+| `GET /healthz` | Process liveness probe | Always `200 OK` |
+| `GET /readyz` | Readiness probe (`libvips`) | `200 OK` or `503 Service Unavailable` |
+| `GET /v1/presets` | List configured presets and active output mode | Respects `AUTH_MODE` and rate limit |
+| `POST /v1/images` | Process an image using a preset or dynamic parameters | Returns images (`response`) or S3/R2 URLs (`storage`) |
 
-Validates an uploaded image, generates all variants defined in the app's `preset`, uploads them to S3/R2, and returns variant metadata.
+---
 
-#### Request (`multipart/form-data`)
+## 2. `POST /v1/images`
 
-| Field | Type | Required | Validation Rules |
-| :--- | :--- | :---: | :--- |
-| `file` | binary | Yes | `JPEG`, `PNG`, `WebP`, `AVIF`, or static `GIF` (verified by magic bytes). Max **20 MB**, max **25 MP**. |
-| `preset` | string | Conditional | Must match a preset configured for the authenticated app. Mutually exclusive with `variants` and single-variant fields. |
-| `variants` | string (JSON) | Conditional | JSON array of 1–8 variant objects (`name`, `format`, `width`, `height`, `fit`, `gravity`, `quality`, `strip_metadata`). |
-| `format` | string | Conditional | Single-variant shortcut (`webp`, `avif`, `jpeg`, `png`). Optional fields: `name` (default `image`), `width`, `height` (`0..10000`), `fit` (`cover`, `contain`, `inside`), `gravity` (`center`, `smart`), `quality` (`0..100`), `strip_metadata` (`true`/`false`). |
-| `keep_original` | string | No | `"true"` or `"false"` (default `"false"`). Works with `variants`, `format`, or standalone. |
-| `asset_id` | string | No | Regex: `^[a-zA-Z0-9_-]{1,64}$`. Auto-generated UUIDv7 if omitted. |
-| `path_prefix` | string | No | Optional relative sub-path (e.g. `catalog/42`). Segments must match `^[a-zA-Z0-9_-]+$` separated by `/`. No `..`, no leading/trailing `/`. |
+Accepts `multipart/form-data` up to **20 MB** and **25 megapixels** (`width * height <= 25,000,000`).
 
-#### Immutable S3/R2 Key Format
+### Form Fields
 
-```text
-{app_prefix}/{path_prefix?}/{asset_id}/{variant_name}.{ext}
-```
+| Field | Required | Description |
+| :--- | :--- | :--- |
+| `file` | Yes | Image binary (`jpeg`, `png`, `webp`, `avif`, or static `gif`). |
+| `preset` | One of `preset`, `variants`, `format`, or `keep_original=true` | Preset name from `presets.json`. Cannot be combined with dynamic fields. |
+| `variants` | Optional (dynamic) | JSON array of up to 8 `VariantSpec` objects (requires `ALLOW_DYNAMIC_VARIANTS=true`). |
+| `format`, `width`, `height`, `fit`, `gravity`, `quality`, `effort`, `strip_metadata`, `name` | Optional (dynamic) | Shorthand for generating a single dynamic variant (requires `ALLOW_DYNAMIC_VARIANTS=true`). |
+| `keep_original` | Optional (dynamic) | `"true"` or `"false"`. Includes the original image as an `"original"` variant. |
+| `asset_id` | Optional (`storage` mode) | Custom asset ID (`^[a-zA-Z0-9_-]{1,64}$`). Defaults to UUIDv7. |
+| `path_prefix` | Optional (`storage` mode) | Slash-delimited safe segments (`^[a-zA-Z0-9_-]+$`, no `..` or leading/trailing `/`). |
 
-Example (`app_prefix=app-a`, `path_prefix=catalog/42`, `asset_id=0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d`):
-- `app-a/catalog/42/0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d/thumb.webp`
-- `app-a/catalog/42/0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d/hero.avif`
+### Response in `OUTPUT_MODE=response`
 
-Every uploaded object carries `Cache-Control: public, max-age=31536000, immutable`. Replacing an image generates a new `asset_id`, avoiding manual CDN purges.
-
-#### Example Request
-
-```bash
-curl -X POST https://img-service.internal/v1/images \
-  -H "Authorization: Bearer img_live_example_token" \
-  -H "X-Request-ID: req-0193c8a1" \
-  -F "preset=cover" \
-  -F "path_prefix=catalog/42" \
-  -F "file=@./sample.jpg"
-```
-
-#### Response `200 OK`
+**Default (JSON — works for 1 or N variants):**
 
 ```json
 {
-  "request_id": "req-0193c8a1",
-  "app_id": "app-a",
-  "preset": "cover",
-  "asset_id": "0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d",
-  "duration_ms": 412,
+  "request_id": "0195c8c0-...",
+  "mode": "response",
+  "preset": "default",
+  "duration_ms": 112,
+  "process_ms": 108,
+  "source": { "format": "jpeg", "width": 1600, "height": 1200 },
   "variants": [
     {
       "name": "thumb",
-      "key": "app-a/catalog/42/0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d/thumb.webp",
-      "url": "https://cdn.example.com/app-a/catalog/42/0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d/thumb.webp",
       "format": "webp",
       "width": 400,
-      "height": 300,
-      "size_bytes": 18420
-    },
-    {
-      "name": "hero",
-      "key": "app-a/catalog/42/0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d/hero.avif",
-      "url": "https://cdn.example.com/app-a/catalog/42/0193c8a1-7e2b-7c10-9a11-4f8e1a2b3c4d/hero.avif",
-      "format": "avif",
-      "width": 1600,
-      "height": 900,
-      "size_bytes": 64110
+      "height": 400,
+      "size_bytes": 14820,
+      "content_type": "image/webp",
+      "data_base64": "UklGR..."
     }
   ]
 }
 ```
 
-> `url` is included only when `public_base_url` is configured for the app; otherwise it is omitted and clients build URLs from `key`.
+**Raw Binary Shortcut (1 variant + `Accept: image/*`):**
+
+When a request produces **exactly 1 variant** and includes `Accept: image/*` (or a specific `image/<type>`), the response body is the raw encoded image with headers:
+- `Content-Type: image/webp` (or `avif`, `jpeg`, `png`, `gif`)
+- `X-Image-Width`, `X-Image-Height`, `X-Image-Format`, `X-Request-ID`
+
+### Response in `OUTPUT_MODE=storage`
+
+Object key format: `[STORAGE_PREFIX/][path_prefix/]<asset_id>/<variant_name>.<format>`
+
+```json
+{
+  "request_id": "0195c8c0-...",
+  "mode": "storage",
+  "preset": "default",
+  "asset_id": "0195c8c0-...",
+  "duration_ms": 235,
+  "variants": [
+    {
+      "name": "thumb",
+      "key": "uploads/0195c8c0-.../thumb.webp",
+      "url": "https://cdn.example.com/uploads/0195c8c0-.../thumb.webp",
+      "format": "webp",
+      "width": 400,
+      "height": 400,
+      "size_bytes": 14820
+    }
+  ]
+}
+```
+
+If any variant fails to transform or upload, all objects uploaded during that request are rolled back (best-effort batch delete) and the request fails atomically.
 
 ---
 
-### `GET /healthz`
+## 3. Error Envelope & Codes
 
-Unauthenticated liveness probe for Docker/Railway.
-
-- **`200 OK`:** `{ "status": "ok" }`
-
----
-
-### `GET /readyz`
-
-Unauthenticated readiness probe. Validates loaded config and `libvips` operational health.
-
-- **`200 OK`:** `{ "status": "ready" }`
-- **`503 Service Unavailable`:** `{ "status": "not_ready", "reason": "vips_unavailable" }`
-
----
-
-## 3. Error Contract
-
-All `4xx` and `5xx` responses use a single envelope:
+All errors return a consistent JSON envelope:
 
 ```json
 {
   "error": {
-    "code": "UNSUPPORTED_MEDIA_TYPE",
-    "message": "Unsupported image format; allowed: jpeg, png, webp, avif, gif",
-    "request_id": "req-0193c8a1"
+    "code": "UNAUTHORIZED",
+    "message": "Bearer JWT token has expired",
+    "request_id": "0195c8c0-..."
   }
 }
 ```
 
-### Status & Error Code Catalog
-
-| HTTP | `error.code` | Cause | Retryable | Extra Headers |
-| :---: | :--- | :--- | :---: | :--- |
-| `400` | `BAD_REQUEST` | Missing `file`/`preset`, malformed multipart, invalid `asset_id` or `path_prefix`. | No | — |
-| `401` | `UNAUTHORIZED` | Missing/malformed `Authorization` header or unknown API Key. | No | — |
-| `404` | `PRESET_NOT_FOUND` | `preset` does not exist for the authenticated app. | No | — |
-| `413` | `PAYLOAD_TOO_LARGE` | Upload exceeds hard **20 MB** limit. | No | — |
-| `415` | `UNSUPPORTED_MEDIA_TYPE` | Magic bytes do not match an allowed image format. | No | — |
-| `422` | `UNPROCESSABLE_IMAGE` | Corrupt image or header dimensions exceed **25 MP**. | No | — |
-| `429` | `RATE_LIMIT_EXCEEDED` | Per-app in-memory token bucket exceeded. | Yes | `Retry-After` |
-| `502` | `STORAGE_UPLOAD_FAILED` | R2/S3 upload failed (best-effort rollback executed). | Yes | — |
-| `503` | `SERVICE_OVERLOADED` | Global semaphore full beyond `MAX_QUEUE_WAIT`. | Yes | `Retry-After` |
-| `504` | `PROCESSING_TIMEOUT` | Request exceeded total processing/upload timeout. | Yes | — |
-| `500` | `INTERNAL_ERROR` | Unexpected server failure. | Yes | — |
-
----
-
-## 4. V1 Exclusions & V2 Forward Compatibility
-
-- **No `DELETE /v1/images` in V1:** Asset deletion is handled by client apps directly against their S3/R2 bucket or via bucket lifecycle rules.
-- **V2 Async Compatibility:** When Redis + Asynq is introduced, async mode extends the API without breaking V1 (e.g., `POST /v1/images?async=true` or `/v2/images` returning `202 Accepted` + `job_id`, paired with `GET /v1/jobs/{job_id}`).
+| HTTP Status | Code | Cause |
+| :--- | :--- | :--- |
+| `400` | `BAD_REQUEST` | Missing `file`, malformed multipart body, invalid `asset_id` / `path_prefix`, or invalid variant params. |
+| `401` | `UNAUTHORIZED` | Missing, invalid, expired, or wrong-issuer Bearer JWT. |
+| `403` | `ORIGIN_NOT_ALLOWED` / `FORBIDDEN` / `DYNAMIC_VARIANTS_DISABLED` | Disallowed CORS origin, JWT claim mismatch (`preset`/`path_prefix`), or dynamic variants disabled. |
+| `404` | `PRESET_NOT_FOUND` | Requested `preset` does not exist in `presets.json`. |
+| `413` | `PAYLOAD_TOO_LARGE` | Request body exceeds 20 MB. |
+| `415` | `UNSUPPORTED_MEDIA_TYPE` | Magic bytes do not match JPEG, PNG, WebP, AVIF, or GIF. |
+| `422` | `UNPROCESSABLE_IMAGE` | Corrupt image, animated GIF, or dimensions exceed 25 MP. |
+| `429` | `RATE_LIMIT_EXCEEDED` | Client exceeded `RATE_LIMIT_RPM` / `RATE_LIMIT_BURST`. Includes `Retry-After: 1`. |
+| `502` | `STORAGE_UPLOAD_FAILED` | Object storage upload failed. |
+| `503` | `SERVICE_OVERLOADED` | Concurrency semaphore full past `MAX_QUEUE_WAIT`. Includes `Retry-After: 1`. |
+| `504` | `PROCESSING_TIMEOUT` | Processing exceeded timeout or client cancelled. |

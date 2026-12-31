@@ -1,102 +1,105 @@
 # img-delivery-service
 
-**TL;DR:** A centralized, stateless, multi-app image processing microservice built with Go and `libvips` (`vipsgen`). It receives uploaded images, generates configured variants (`WebP`, `AVIF`, `JPEG`, `PNG`), and writes them directly to S3-compatible storage (Cloudflare R2 / AWS S3). Public image delivery happens directly from R2/S3 + CDN, keeping read traffic on this service at zero.
+Stateless Go + `libvips` image processing microservice. Resize and convert images (`WebP`, `AVIF`, `JPEG`, `PNG`) with bounded memory (512 MB–1 GB RAM), zero databases, flat environment variables (identical in local `.env` and Railway / Fly.io), and reusable presets in [presets.json](presets.json).
 
 ---
 
-## Why It Exists
+## Modes
 
-- **Centralization:** Eliminates duplicate image pipelines across multiple applications.
-- **Cost efficiency:** Replaces per-transformation SaaS pricing (Cloudinary, ImageKit) with a single ~\$5–\$10/month Railway container and \$0 egress on Cloudflare R2.
-- **Modern formats:** Standardizes WebP and AVIF generation with strict memory bounds.
-- **Zero read load:** Never serves end-user browser traffic or stores files persistently.
-
----
-
-## High-Level Flow
-
-```mermaid
-flowchart LR
-    App["Client App"] -->|"1. POST /v1/images"| Svc["img-delivery-service (Go + libvips)"]
-    Svc -->|"2. Upload variants"| R2["Cloudflare R2 / AWS S3"]
-    User["End User"] -->|"3. Read directly ($0 egress)"| CDN["CDN"] --> R2
-```
-
-1. Each application defines transformation presets (dimensions, crop, quality, output formats).
-2. A client app uploads an image to `POST /v1/images` with its API Key and preset name.
-3. The service validates the image, generates all configured variants via `libvips`, and uploads them directly to the app's S3/R2 prefix.
-4. The API returns variant keys, dimensions, sizes, and optional public URLs.
-
----
-
-## Scope
-
-| Phase | Included |
-| :--- | :--- |
-| **V1 (MVP)** | Authenticated private HTTP API, bounded synchronous processing (Go concurrency semaphore, no Redis/DB), declarative app/preset config via env vars, resize/crop/WebP/AVIF/JPEG/PNG/EXIF-strip, direct S3/R2 upload with atomic rollback, Docker + Railway deployment. |
-| **V2 (Scale — On Demand)** | Asynchronous queue (Redis + Asynq) + signed webhooks, DB-backed `ConfigStore` (PostgreSQL) for self-service multi-tenancy, Presigned PUT URLs (zero-credentials mode), batch reprocessing, monthly Redis quotas. |
-| **Out of Scope** | On-the-fly URL image proxy, built-in CDN, persistent local storage, admin UI/dashboard, video/audio/PDF processing. |
-
----
-
-## Tech Stack
-
-| Layer | V1 (MVP) | V2 (Scale) |
+| Variable | Options | Purpose |
 | :--- | :--- | :--- |
-| Language | Go 1.24+ (`net/http` stdlib) | Go 1.24+ |
-| Image Engine | `libvips` via `vipsgen` | `libvips` via `vipsgen` |
-| Target Storage | Cloudflare R2 / AWS S3 (`aws-sdk-go-v2`) | Cloudflare R2 / AWS S3 / Presigned PUT |
-| Concurrency / Queue | Native Go semaphore | Redis + Asynq |
-| Config Store | Env vars (YAML/JSON) | PostgreSQL |
-| Packaging / Hosting | Docker (Debian Slim) + Railway | Docker + Railway |
+| `AUTH_MODE` | `none` *(default)* \| `frontend` \| `backend` | `none` (local/private); `frontend` (browser CORS + HS256 JWT); `backend` (server-to-server static Bearer API key). |
+| `OUTPUT_MODE` | `response` *(default)* \| `storage` | `response` returns images directly in HTTP; `storage` uploads to S3/R2/MinIO and returns URLs. |
 
 ---
 
-## Local Development & Testing
+## Local Setup & Usage
 
-Run the full test suite inside Docker (Go + `libvips`):
+**1. Start** (zero config — runs with `AUTH_MODE=none`, `OUTPUT_MODE=response`, and [presets.json](presets.json)):
 
 ```sh
-make docker-test
+docker compose up -d --build
 ```
 
-Start the local stack (`img-delivery-service` on `:8080` + MinIO on `:9000` / console `:9001`) using [compose.yaml](compose.yaml):
+**2. Process an image** (`multipart/form-data` body):
 
 ```sh
-make dev-up
-```
-
-Verify readiness and upload an image using the local-dev-only API key (`local-dev-key-app-a` for `app-a`, preset `default`):
-
-```sh
-# 1. Health & readiness probes
-curl -i http://localhost:8080/healthz
-curl -i http://localhost:8080/readyz
-
-# 2. Upload and process an image (WebP + AVIF)
+# Single WebP file back directly
 curl -X POST http://localhost:8080/v1/images \
-  -H "Authorization: Bearer local-dev-key-app-a" \
-  -F "preset=default" \
-  -F "file=@/path/to/image.jpg"
+  -H "Accept: image/*" \
+  -F "format=webp" -F "width=800" -F "quality=80" \
+  -F "file=@photo.jpg" --output out.webp
 
-# 3. Fetch any returned variant URL directly from MinIO
-curl -I http://localhost:9000/media-assets/<returned-key>
+# Or use a preset from presets.json (returns JSON with base64 thumb + large)
+curl -X POST http://localhost:8080/v1/images \
+  -F "preset=default" -F "file=@photo.jpg"
 ```
 
-Stop the stack and remove local MinIO volumes:
+**3. Optional — Test `storage` mode locally with MinIO (zero config edits):**
 
 ```sh
-make dev-down
+make dev-up-minio
+```
+
+**Commands:** `make dev-up` | `make dev-up-minio` | `make dev-down` | `make docker-test` | [API scripts](scripts/README.md) (`scripts/*.sh`)
+
+---
+
+## Production Setup & Deploy (Railway / Fly.io)
+
+Use the **exact same variables** in local `.env` (copy [.env.sample](.env.sample)) and in your Railway / Fly.io Variables panel. Define reusable image sizes/formats in [presets.json](presets.json) (baked into the Docker image automatically).
+
+### Environment Variables
+
+| Variable | Required? | Default | Purpose |
+| :--- | :--- | :--- | :--- |
+| `AUTH_MODE` | No | `none` | `none`, `frontend`, or `backend` |
+| `AUTH_ALLOWED_ORIGINS` | If `AUTH_MODE=frontend` | — | Comma-separated origins (e.g. `https://your-app.com`) |
+| `AUTH_SIGNING_SECRET` | If `AUTH_MODE=frontend` | — | Supabase JWT Secret or `openssl rand -hex 32` |
+| `AUTH_REQUIRE_SIGNED_TOKEN` | No | `true` in `frontend` | Set `false` only for unsigned CORS-only mode |
+| `AUTH_JWT_ISSUER` | No | — | Optional exact JWT `iss` (e.g. `https://<ref>.supabase.co/auth/v1`) |
+| `AUTH_API_KEY` | If `AUTH_MODE=backend` | — | Static Bearer API key(s), comma-separated (`openssl rand -hex 32`) |
+| `RATE_LIMIT_RPM` / `RATE_LIMIT_BURST` | No | `60` / `15` | Per-user/IP rate limit (`0` disables) |
+| `OUTPUT_MODE` | No | `response` | `response` or `storage` |
+| `STORAGE_BUCKET` | If `OUTPUT_MODE=storage` | — | Target R2 / S3 / MinIO bucket name |
+| `STORAGE_ENDPOINT` | For R2 / MinIO | — | R2/MinIO URL (leave empty for AWS S3) |
+| `STORAGE_REGION` | No | `auto` | `auto` for R2, or AWS region (e.g. `us-east-1`) |
+| `STORAGE_ACCESS_KEY_ID` | If `OUTPUT_MODE=storage` | — | R2 / S3 / MinIO access key |
+| `STORAGE_SECRET_ACCESS_KEY` | If `OUTPUT_MODE=storage` | — | R2 / S3 / MinIO secret key |
+| `STORAGE_PREFIX` | No | `""` | Fixed server-owned key prefix (e.g. `uploads`) |
+| `STORAGE_PUBLIC_URL` | No | — | Optional public CDN base URL (e.g. `https://cdn.your-app.com`) |
+| `ALLOW_DYNAMIC_VARIANTS` | No | `true` | Set `false` in production to allow presets from [presets.json](presets.json) only |
+| `PORT` / `LOG_LEVEL` | No | `8080` / `info` | HTTP port and log level (`debug`, `info`, `warn`, `error`) |
+| `VIPS_CONCURRENCY` / `MAX_CONCURRENT_JOBS` | No | `2` / `3` | Memory/CPU caps (defaults fit 512 MB RAM) |
+
+### Example: Railway + Supabase + Cloudflare R2
+
+```env
+AUTH_MODE=frontend
+AUTH_ALLOWED_ORIGINS=https://your-app.com
+AUTH_SIGNING_SECRET=<your-supabase-jwt-secret>
+AUTH_JWT_ISSUER=https://<project-ref>.supabase.co/auth/v1
+
+OUTPUT_MODE=storage
+STORAGE_BUCKET=your-bucket
+STORAGE_PREFIX=uploads
+STORAGE_PUBLIC_URL=https://cdn.your-app.com
+STORAGE_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+STORAGE_ACCESS_KEY_ID=<r2-access-key>
+STORAGE_SECRET_ACCESS_KEY=<r2-secret-key>
+
+ALLOW_DYNAMIC_VARIANTS=false
+```
+
+### Deploy & Smoke Test
+
+```sh
+curl -f https://img.your-app.com/healthz
+curl -f https://img.your-app.com/readyz
 ```
 
 ---
 
-## Documentation
+## Docs
 
-- [Requirements](docs/REQUIREMENTS.md) — Functional (`FR-*`) and non-functional (`NFR-*`) requirements.
-- [Architecture](docs/ARCHITECTURE.md) — Schemas, components, execution flows, memory controls, and ADRs.
-- [API](docs/API.md) — Endpoints, contracts, S3/R2 key format, and error catalog.
-- [Security](docs/SECURITY.md) — Secret boundaries, auth, least-privilege storage, input defenses, and rate limits.
-- [Infrastructure](docs/INFRASTRUCTURE.md) — Docker build, Railway sizing, env vars, costs, and scaling triggers.
-- [Roadmap](docs/ROADMAP.md) — Delivery stages and exit criteria.
-- [Agent Guidelines](AGENTS.md) — Coding standards, invariants, and verification rules.
+[Testing Guide](docs/TESTING.md) · [API](docs/API.md) · [Security (CORS vs JWT)](docs/SECURITY.md) · [Architecture](docs/ARCHITECTURE.md) · [Infrastructure](docs/INFRASTRUCTURE.md) · [OpenAPI](openapi.yaml)

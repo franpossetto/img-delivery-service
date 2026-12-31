@@ -19,9 +19,6 @@ type mockClient struct {
 	deleteInputs []*s3.DeleteObjectsInput
 	deleteOut    *s3.DeleteObjectsOutput
 	deleteErr    error
-	listOut      *s3.ListObjectsV2Output
-	listErr      error
-	headErr      error
 }
 
 func (m *mockClient) PutObject(_ context.Context, params *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
@@ -47,30 +44,13 @@ func (m *mockClient) DeleteObjects(_ context.Context, params *s3.DeleteObjectsIn
 	return &s3.DeleteObjectsOutput{}, nil
 }
 
-func (m *mockClient) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
-	if m.listErr != nil {
-		return nil, m.listErr
-	}
-	if m.listOut != nil {
-		return m.listOut, nil
-	}
-	return &s3.ListObjectsV2Output{}, nil
-}
-
-func (m *mockClient) HeadBucket(_ context.Context, _ *s3.HeadBucketInput, _ ...func(*s3.Options)) (*s3.HeadBucketOutput, error) {
-	if m.headErr != nil {
-		return nil, m.headErr
-	}
-	return &s3.HeadBucketOutput{}, nil
-}
-
 func TestUploaderUpload(t *testing.T) {
 	client := &mockClient{}
 	uploader := New(client)
 
 	err := uploader.Upload(context.Background(), domain.UploadObject{
 		Bucket:       "media-assets",
-		Key:          "app-a/asset/thumb.webp",
+		Key:          "uploads/asset/thumb.webp",
 		Data:         []byte("webp-bytes"),
 		ContentType:  "image/webp",
 		CacheControl: domain.CacheControlImmutable,
@@ -85,8 +65,8 @@ func TestUploaderUpload(t *testing.T) {
 	if aws.ToString(in.Bucket) != "media-assets" {
 		t.Fatalf("bucket = %q, want media-assets", aws.ToString(in.Bucket))
 	}
-	if aws.ToString(in.Key) != "app-a/asset/thumb.webp" {
-		t.Fatalf("key = %q, want app-a/asset/thumb.webp", aws.ToString(in.Key))
+	if aws.ToString(in.Key) != "uploads/asset/thumb.webp" {
+		t.Fatalf("key = %q, want uploads/asset/thumb.webp", aws.ToString(in.Key))
 	}
 	if aws.ToString(in.ContentType) != "image/webp" {
 		t.Fatalf("content_type = %q, want image/webp", aws.ToString(in.ContentType))
@@ -105,7 +85,7 @@ func TestUploaderUploadError(t *testing.T) {
 
 	err := uploader.Upload(context.Background(), domain.UploadObject{
 		Bucket: "media-assets",
-		Key:    "app-a/asset/thumb.webp",
+		Key:    "uploads/asset/thumb.webp",
 		Data:   []byte("x"),
 	})
 	if !errors.Is(err, domain.ErrStorageUpload) {
@@ -139,70 +119,24 @@ func TestUploaderDeleteBatch(t *testing.T) {
 	})
 }
 
-func TestLoadConfigFromEnv(t *testing.T) {
-	t.Run("generic STORAGE_* variables", func(t *testing.T) {
-		t.Setenv("STORAGE_ACCESS_KEY_ID", "ak-generic")
-		t.Setenv("STORAGE_SECRET_ACCESS_KEY", "sk-generic")
-		t.Setenv("STORAGE_ENDPOINT", "https://proj.supabase.co/storage/v1/s3")
-		t.Setenv("STORAGE_REGION", "us-east-1")
-
-		cfg, err := LoadConfigFromEnv()
+func TestNewFromConfig(t *testing.T) {
+	t.Run("valid config builds uploader", func(t *testing.T) {
+		uploader, err := NewFromConfig(context.Background(), Config{
+			Endpoint:        "https://example.r2.cloudflarestorage.com",
+			AccessKeyID:     "ak-test",
+			SecretAccessKey: "sk-test",
+		})
 		if err != nil {
-			t.Fatalf("LoadConfigFromEnv() error: %v", err)
+			t.Fatalf("NewFromConfig() error: %v", err)
 		}
-		if cfg.Region != "us-east-1" {
-			t.Fatalf("Region = %q, want us-east-1", cfg.Region)
-		}
-		if cfg.Endpoint != "https://proj.supabase.co/storage/v1/s3" {
-			t.Fatalf("Endpoint = %q", cfg.Endpoint)
-		}
-		if cfg.AccessKeyID != "ak-generic" || cfg.SecretAccessKey != "sk-generic" {
-			t.Fatalf("unexpected credentials")
+		if uploader == nil {
+			t.Fatal("expected non-nil uploader")
 		}
 	})
 
-	t.Run("legacy S3_* fallback", func(t *testing.T) {
-		t.Setenv("STORAGE_ACCESS_KEY_ID", "")
-		t.Setenv("STORAGE_SECRET_ACCESS_KEY", "")
-		t.Setenv("STORAGE_ENDPOINT", "")
-		t.Setenv("STORAGE_REGION", "")
-		t.Setenv("S3_ACCESS_KEY_ID", "ak")
-		t.Setenv("S3_SECRET_ACCESS_KEY", "sk")
-		t.Setenv("S3_ENDPOINT", "https://example.r2.cloudflarestorage.com")
-		t.Setenv("S3_REGION", "")
-
-		cfg, err := LoadConfigFromEnv()
-		if err != nil {
-			t.Fatalf("LoadConfigFromEnv() error: %v", err)
-		}
-		if cfg.Region != "auto" {
-			t.Fatalf("Region = %q, want auto", cfg.Region)
-		}
-		if cfg.Endpoint != "https://example.r2.cloudflarestorage.com" {
-			t.Fatalf("Endpoint = %q", cfg.Endpoint)
+	t.Run("missing credentials fails", func(t *testing.T) {
+		if _, err := NewFromConfig(context.Background(), Config{}); !errors.Is(err, domain.ErrInvalidConfig) {
+			t.Fatalf("err = %v, want ErrInvalidConfig", err)
 		}
 	})
-}
-
-func TestUploaderDeletePrefix(t *testing.T) {
-	client := &mockClient{
-		listOut: &s3.ListObjectsV2Output{
-			Contents: []types.Object{
-				{Key: aws.String("app-a/asset-1/thumb.webp")},
-				{Key: aws.String("app-a/asset-1/hero.avif")},
-			},
-		},
-	}
-	uploader := New(client)
-
-	deleted, err := uploader.DeletePrefix(context.Background(), "media-assets", "app-a/asset-1/")
-	if err != nil {
-		t.Fatalf("DeletePrefix() error: %v", err)
-	}
-	if deleted != 2 {
-		t.Fatalf("deleted = %d, want 2", deleted)
-	}
-	if len(client.deleteInputs) != 1 || len(client.deleteInputs[0].Delete.Objects) != 2 {
-		t.Fatalf("unexpected deleteInputs: %+v", client.deleteInputs)
-	}
 }

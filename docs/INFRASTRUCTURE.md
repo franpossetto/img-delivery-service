@@ -1,88 +1,56 @@
-# Infrastructure, Deployment & Costs
+# Infrastructure & Deployment
 
-**Bottom line:** V1 runs as a single stateless Docker container (Debian Bookworm Slim + `libvips`) on Railway at **~\$5–\$10/month**, writing directly to external Cloudflare R2 / AWS S3 (**\$0 read egress**). Redis and PostgreSQL remain excluded until objective scaling thresholds are crossed.
+**Bottom Line:** `img-delivery-service` packages as a minimal Debian Slim Docker image (`~100 MB` runtime footprint) with zero databases, flat environment variables, and [presets.json](../presets.json) baked into `/app/presets.json`. Deploy on Railway, Fly.io, or any container host with 512 MB–1 GB RAM.
 
 ---
 
-## 1. Deployment Topology (V1)
+## 1. Docker Build
 
-```mermaid
-flowchart LR
-    Apps["Client Apps"] -->|"Private Network or HTTPS"| Rail["Railway: 1x Go + libvips Container"]
-    Rail -->|"PutObject / DeleteObjects"| R2["Cloudflare R2 / AWS S3"]
-    Users["End Users"] -->|"Direct reads ($0 egress)"| CDN["Cloudflare CDN"] --> R2
+[Dockerfile](../Dockerfile) uses a two-stage build:
+1. **`builder` (`golang:1.24-trixie`):** Installs `libvips-dev`, `libheif-plugin-aomenc`, `libheif-plugin-dav1d`, and compiles `/out/server` with `CGO_ENABLED=1`.
+2. **`runtime` (`debian:trixie-slim`):** Installs only runtime shared libraries (`libvips42` + HEIF/AVIF codecs + `ca-certificates`), runs as non-root `appuser` (`uid 10001`), and exposes port `8080`.
+
+```sh
+docker build -t img-delivery-service .
 ```
 
-- **1 Railway service**, zero databases, zero caches in V1.
-- **Zero read bandwidth** through Railway; all public reads hit R2/S3 + CDN directly.
+---
+
+## 2. Local Development (`compose.yaml`)
+
+- **Standalone (`OUTPUT_MODE=response`, zero config):**
+  ```sh
+  make dev-up
+  ```
+- **With local S3-compatible MinIO (`OUTPUT_MODE=storage`):**
+  ```sh
+  make dev-up-minio
+  ```
+- **Custom local settings:** copy [.env.sample](../.env.sample) to `.env` and uncomment only the variables you want to override. Both `docker compose up` and `go run ./cmd/server` read `.env` automatically (without overwriting OS environment variables).
+- **Teardown:**
+  ```sh
+  make dev-down
+  ```
 
 ---
 
-## 2. Docker Specification (Multi-Stage)
+## 3. Production Deployment (Railway / Fly.io)
 
-Uses **Debian Bookworm Slim (glibc)** instead of Alpine (musl) because `libvips` with CGO and AVIF encoders (`libheif`/`libaom`) have superior stability, performance, and memory predictability on glibc.
-
-- **Stage 1 (`builder`):** `golang:1.24-bookworm`, `libvips-dev`, `pkg-config`, `gcc` (`CGO_ENABLED=1`) compiling the binary with `vipsgen`.
-- **Stage 2 (`runtime`):** `debian:bookworm-slim`, `libvips` runtime libraries, `ca-certificates`, non-root user (`appuser`), apt cache stripped.
-- **Heap fragmentation control:** Set `MALLOC_ARENA_MAX=2` in container env to prevent glibc per-thread memory bloat under `libvips`.
-
----
-
-## 3. Railway Runtime Configuration
-
-### Initial Sizing (V1)
-- **RAM:** 512 MB – 1 GB (safe headroom for 2–3 concurrent `libvips` jobs).
-- **CPU:** 1 – 2 vCPU (AVIF encoding speed scales directly with vCPU).
-- **Replicas:** 1 (horizontally scalable at any time because the service is stateless).
-
-### Operations & Networking
-- **Healthcheck path:** `GET /readyz`.
-- **Graceful shutdown:** Catch `SIGTERM`, stop accepting new connections, drain active jobs before timeout, then invoke `vips.Shutdown()`.
-- **Networking:** Use Railway Private Networking (`*.railway.internal`, free) for co-located apps; enable Railway HTTPS domain only when external clients require access.
-
-### Environment Variables
-
-| Variable | Purpose | Default / Example |
-| :--- | :--- | :--- |
-| `PORT` | HTTP listen port (Railway-injected) | `8080` |
-| `APP_CONFIG` | YAML/JSON (or base64) app & preset config | *(Railway secret)* |
-| `S3_ENDPOINT` | S3/R2 endpoint URL | `https://<account>.r2.cloudflarestorage.com` |
-| `S3_REGION` | Storage region (`auto` for R2) | `auto` |
-| `S3_BUCKET` | Default target bucket | `media-assets` |
-| `S3_ACCESS_KEY_ID` | Least-privilege S3/R2 key ID | *(Railway secret)* |
-| `S3_SECRET_ACCESS_KEY` | Least-privilege S3/R2 secret | *(Railway secret)* |
-| `MAX_CONCURRENT_JOBS` | Global semaphore slot count | `3` |
-| `MAX_QUEUE_WAIT` | Max semaphore wait before `503` | `5s` |
-| `VIPS_CONCURRENCY` | Internal `libvips` worker threads | `2` |
-| `MALLOC_ARENA_MAX` | glibc arena cap for memory stability | `2` |
-| `LOG_LEVEL` | JSON log level (`debug`, `info`, `warn`, `error`) | `info` |
+1. Connect your repository (Railway uses [railway.json](../railway.json), Fly.io uses [fly.toml](../fly.toml)).
+2. Set only the environment variables your mode needs (identical to [.env.sample](../.env.sample)):
+   - **Auth (`AUTH_MODE=frontend`):** `AUTH_ALLOWED_ORIGINS`, `AUTH_SIGNING_SECRET`, optional `AUTH_JWT_ISSUER`, `RATE_LIMIT_RPM`, `RATE_LIMIT_BURST`.
+   - **Auth (`AUTH_MODE=backend`):** `AUTH_API_KEY`, optional `RATE_LIMIT_RPM`, `RATE_LIMIT_BURST`.
+   - **Storage (`OUTPUT_MODE=storage`):** `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY`, optional `STORAGE_ENDPOINT`, `STORAGE_REGION`, `STORAGE_PREFIX`, `STORAGE_PUBLIC_URL`.
+   - **Presets:** edit [presets.json](../presets.json) in Git (baked into the image); optionally set `ALLOW_DYNAMIC_VARIANTS=false`.
+   - **Runtime tuning (optional):** `PORT`, `LOG_LEVEL`, `VIPS_CONCURRENCY`, `MAX_CONCURRENT_JOBS`, `MAX_QUEUE_WAIT`.
+3. Configure health checks on `GET /healthz` (liveness) and `GET /readyz` (readiness).
 
 ---
 
-## 4. Cost Estimate
+## 4. Container Sizing Guide
 
-### V1 (MVP)
-
-| Component | Tier / Usage Assumption | Est. Monthly Cost |
-| :--- | :--- | :--- |
-| **Railway** (1 Go container) | Hobby plan (512 MB–1 GB RAM, upload-only bursts) | **\$5 – \$10** |
-| **Cloudflare R2** (Storage + Ops) | Free tier: 10 GB storage, 1M Class A (PUT), 10M Class B | **\$0** *(then \$0.015/GB)* |
-| **Cloudflare R2 + CDN** (Egress) | Unlimited public reads | **\$0** |
-| **Total V1** | | **~\$5 – \$10 / month** |
-
-### V2 (Optional — Triggered by Scale)
-
-| Component | When Added | Extra Monthly Cost |
-| :--- | :--- | :--- |
-| **Redis** (Railway / Upstash) | Async queue (Asynq) or distributed quotas | +\$3 – \$10 |
-| **PostgreSQL** (Railway) | Self-service multi-tenant `ConfigStore` | +\$5 – \$10 |
-
----
-
-## 5. Objective Scaling Triggers
-
-| Observed Metric / Need | Action |
-| :--- | :--- |
-| Sustained RAM `> 75%` under normal traffic | Lower `MAX_CONCURRENT_JOBS` to `2` or raise container RAM to `1–2 GB`. |
-| Recurring `503` saturation, batch jobs, or AVIF timeouts | Introduce **V2 Async** (Redis + Asynq + webhooks). |
-| External clients need self-service apps/presets/keys | Swap `ConfigStore` to **PostgreSQL** + enable **Presigned PUT URLs**. |
+| Container RAM | `VIPS_CONCURRENCY` | `MAX_CONCURRENT_JOBS` | `MALLOC_ARENA_MAX` |
+| :--- | :--- | :--- | :--- |
+| **512 MB** | `2` | `2`–`3` | `2` |
+| **1 GB** | `2` | `4`–`5` | `2` |
+| **2 GB+** | `2`–`4` | `8` | `2` |

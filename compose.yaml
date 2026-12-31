@@ -1,9 +1,48 @@
-# Local development stack (img-delivery-service + optional MinIO profile).
-# Run `make dev-up` (or `docker compose --profile minio up -d --build`) for offline dev with auto-initialized MinIO,
-# or `docker compose up -d --build` to connect directly to an external S3/R2 provider.
-# Uses local-dev-only credentials and API key ("local-dev-key-app-a"). Do not use in production.
+# Local development stack for img-delivery-service.
+#
+# Quickest start (zero config — AUTH_MODE=none, OUTPUT_MODE=response):
+#   docker compose up --build
+#
+# With local S3-compatible MinIO (OUTPUT_MODE=storage):
+#   make dev-up-minio
 
 services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - "./presets.json:/app/presets.json:ro"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "8080"
+      MALLOC_ARENA_MAX: "2"
+      AUTH_MODE: "${AUTH_MODE:-}"
+      AUTH_ALLOWED_ORIGINS: "${AUTH_ALLOWED_ORIGINS:-}"
+      AUTH_REQUIRE_SIGNED_TOKEN: "${AUTH_REQUIRE_SIGNED_TOKEN:-}"
+      AUTH_SIGNING_SECRET: "${AUTH_SIGNING_SECRET:-}"
+      AUTH_JWT_ISSUER: "${AUTH_JWT_ISSUER:-}"
+      AUTH_API_KEY: "${AUTH_API_KEY:-}"
+      RATE_LIMIT_RPM: "${RATE_LIMIT_RPM:-}"
+      RATE_LIMIT_BURST: "${RATE_LIMIT_BURST:-}"
+      OUTPUT_MODE: "${OUTPUT_MODE:-}"
+      STORAGE_BUCKET: "${STORAGE_BUCKET:-}"
+      STORAGE_PREFIX: "${STORAGE_PREFIX:-}"
+      STORAGE_PUBLIC_URL: "${STORAGE_PUBLIC_URL:-}"
+      STORAGE_ENDPOINT: "${STORAGE_ENDPOINT:-}"
+      STORAGE_REGION: "${STORAGE_REGION:-}"
+      STORAGE_ACCESS_KEY_ID: "${STORAGE_ACCESS_KEY_ID:-}"
+      STORAGE_SECRET_ACCESS_KEY: "${STORAGE_SECRET_ACCESS_KEY:-}"
+      ALLOW_DYNAMIC_VARIANTS: "${ALLOW_DYNAMIC_VARIANTS:-}"
+      LOG_LEVEL: "${LOG_LEVEL:-debug}"
+      VIPS_CONCURRENCY: "${VIPS_CONCURRENCY:-}"
+      MAX_CONCURRENT_JOBS: "${MAX_CONCURRENT_JOBS:-}"
+      MAX_QUEUE_WAIT: "${MAX_QUEUE_WAIT:-}"
+
   minio:
     profiles: ["minio"]
     image: cgr.dev/chainguard/minio:latest
@@ -25,68 +64,3 @@ services:
     environment:
       MC_HOST_local: "http://minioadmin:minioadmin@minio:9000"
     command: ["mb", "--ignore-existing", "local/media-assets"]
-
-  app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        WITH_STUDIO: "true"
-    ports:
-      - "8080:8080"
-    volumes:
-      - app-data:/data
-    environment:
-      PORT: "8080"
-      LOG_LEVEL: "debug"
-      VIPS_CONCURRENCY: "2"
-      MAX_CONCURRENT_JOBS: "3"
-      MAX_QUEUE_WAIT: "5s"
-      MALLOC_ARENA_MAX: "2"
-      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:8080}"
-      STORAGE_DRIVER: "${STORAGE_DRIVER:-sqlite}"
-      SQLITE_PATH: "${SQLITE_PATH:-/data/img-delivery.db}"
-      # Local-dev-only 32-byte hex key. Generate a fresh key for production.
-      MASTER_KEY: "${MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
-      ADMIN_TOKEN: "${ADMIN_TOKEN:-local-dev-admin-token}"
-      STUDIO_ENABLED: "${STUDIO_ENABLED:-true}"
-      ALLOW_PRIVATE_STORAGE_ENDPOINTS: "${ALLOW_PRIVATE_STORAGE_ENDPOINTS:-true}"
-      ALLOW_LOCAL_STORAGE: "${ALLOW_LOCAL_STORAGE:-true}"
-      LOCAL_STORAGE_BASE_DIR: "${LOCAL_STORAGE_BASE_DIR:-/data/local-storage}"
-      STORAGE_ENDPOINT: "${STORAGE_ENDPOINT:-http://minio:9000}"
-      STORAGE_REGION: "${STORAGE_REGION:-us-east-1}"
-      STORAGE_ACCESS_KEY_ID: "${STORAGE_ACCESS_KEY_ID:-minioadmin}"
-      STORAGE_SECRET_ACCESS_KEY: "${STORAGE_SECRET_ACCESS_KEY:-minioadmin}"
-      # Local-dev-only API key for app-a: "local-dev-key-app-a"
-      APP_CONFIG: |
-        apps:
-          app-a:
-            api_key_hashes:
-              - "596bee1c1082470976e531340bd8774fadb27dc6f56ec392567869c51be39e6a"
-            storage:
-              bucket: media-assets
-              prefix: app-a
-              public_base_url: http://localhost:9000/media-assets
-            rate_limit:
-              requests_per_minute: 120
-              burst: 30
-            presets:
-              default:
-                keep_original: false
-                variants:
-                  - name: thumb
-                    width: 400
-                    height: 400
-                    fit: cover
-                    gravity: smart
-                    format: webp
-                    quality: 80
-                  - name: large
-                    width: 1200
-                    height: 1200
-                    fit: inside
-                    format: avif
-                    quality: 75
-
-volumes:
-  app-data:

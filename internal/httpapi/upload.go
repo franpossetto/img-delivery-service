@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,18 +24,35 @@ const (
 	defaultUploadReadTimeout = 15 * time.Second
 )
 
-var (
-	assetIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-	segmentRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
-)
+var assetIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-type uploadResponse struct {
+type storageResponse struct {
 	RequestID  string                     `json:"request_id"`
-	AppID      string                     `json:"app_id"`
+	Mode       string                     `json:"mode"`
 	Preset     string                     `json:"preset,omitempty"`
 	AssetID    string                     `json:"asset_id"`
 	DurationMS int64                      `json:"duration_ms"`
 	Variants   []pipeline.UploadedVariant `json:"variants"`
+}
+
+type inlineVariant struct {
+	Name        string `json:"name"`
+	Format      string `json:"format"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	SizeBytes   int    `json:"size_bytes"`
+	ContentType string `json:"content_type"`
+	DataBase64  string `json:"data_base64"`
+}
+
+type inlineResponse struct {
+	RequestID  string           `json:"request_id"`
+	Mode       string           `json:"mode"`
+	Preset     string           `json:"preset,omitempty"`
+	DurationMS int64            `json:"duration_ms"`
+	ProcessMS  int64            `json:"process_ms"`
+	Source     domain.ImageMeta `json:"source"`
+	Variants   []inlineVariant  `json:"variants"`
 }
 
 type uploadFormFields struct {
@@ -60,80 +78,294 @@ func (f uploadFormFields) hasSingleVariantFields() bool {
 		f.effort != "" || f.stripMetadata != "" || f.name != ""
 }
 
-func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+func (f uploadFormFields) hasDynamicFields() bool {
+	return f.variantsJSON != "" || f.keepOriginal != "" || f.hasSingleVariantFields()
+}
+
+func (s *Server) handleProcessImage(w http.ResponseWriter, r *http.Request) {
 	reqID := resolveRequestID(r, w)
 
-	prepared, release, ok := s.prepareImageRequest(w, r, reqID)
+	ac, ok := s.authenticate(w, r, reqID)
 	if !ok {
 		return
 	}
-	defer release()
+
+	if r.ContentLength > domain.MaxUploadBytes {
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			status:    http.StatusRequestEntityTooLarge,
+			errorCode: "PAYLOAD_TOO_LARGE",
+		})
+		writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Upload exceeds 20 MB limit", reqID)
+		return
+	}
+
+	acquired, err := s.acquireSlot(r.Context())
+	if err != nil {
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			status:    http.StatusGatewayTimeout,
+			errorCode: "PROCESSING_TIMEOUT",
+		})
+		writeError(w, http.StatusGatewayTimeout, "PROCESSING_TIMEOUT", "Request cancelled while waiting for capacity", reqID)
+		return
+	}
+	if !acquired {
+		w.Header().Set("Retry-After", "1")
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			status:    http.StatusServiceUnavailable,
+			errorCode: "SERVICE_OVERLOADED",
+		})
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_OVERLOADED", "Server is busy; retry shortly", reqID)
+		return
+	}
+	defer s.releaseSlot()
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(defaultUploadReadTimeout))
+	r.Body = http.MaxBytesReader(w, r.Body, domain.MaxUploadBytes)
+
+	fields, fileBytes, status, code, msg := parseMultipartUpload(r)
+	_ = rc.SetReadDeadline(time.Time{})
+	if status != 0 {
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			preset:    fields.preset,
+			status:    status,
+			errorCode: code,
+			bytesIn:   len(fileBytes),
+		})
+		writeError(w, status, code, msg, reqID)
+		return
+	}
+
+	if status, code, msg := applyTokenConstraints(&fields, ac.claims); status != 0 {
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			preset:    fields.preset,
+			status:    status,
+			errorCode: code,
+			bytesIn:   len(fileBytes),
+		})
+		writeError(w, status, code, msg, reqID)
+		return
+	}
+
+	presetLabel, preset, status, code, msg := s.resolvePresetConfig(fields)
+	if status != 0 {
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			preset:    presetLabel,
+			status:    status,
+			errorCode: code,
+			bytesIn:   len(fileBytes),
+		})
+		writeError(w, status, code, msg, reqID)
+		return
+	}
+
+	if s.pipeline == nil {
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			preset:    presetLabel,
+			status:    http.StatusInternalServerError,
+			errorCode: "INTERNAL_ERROR",
+			bytesIn:   len(fileBytes),
+		})
+		writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Image pipeline is not configured", reqID)
+		return
+	}
 
 	procCtx, cancel := context.WithTimeout(r.Context(), defaultProcessingTimeout)
 	defer cancel()
 
-	res, err := s.pipeline.Process(procCtx, pipeline.ProcessInput{
-		App:        prepared.app,
-		Preset:     prepared.preset,
-		AssetID:    prepared.assetID,
-		PathPrefix: prepared.pathPrefix,
-		Data:       prepared.fileBytes,
+	if s.cfg.Output.Mode == domain.OutputModeStorage {
+		s.handleStorageOutput(procCtx, w, r, reqID, presetLabel, preset, fields, fileBytes)
+		return
+	}
+	s.handleResponseOutput(procCtx, w, r, reqID, presetLabel, preset, fileBytes)
+}
+
+func (s *Server) handleResponseOutput(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	reqID, presetLabel string,
+	preset domain.PresetConfig,
+	fileBytes []byte,
+) {
+	res, err := s.pipeline.Transform(ctx, pipeline.TransformInput{
+		Preset: preset,
+		Data:   fileBytes,
 	})
 	if err != nil {
 		errStatus, errCode, errMsg := mapPipelineError(err)
-		s.logHTTPRequest(r, RequestMetric{
-			RequestID:    reqID,
-			AppID:        prepared.app.ID,
-			Preset:       prepared.presetLabel,
-			AssetID:      prepared.assetID,
-			PathPrefix:   prepared.pathPrefix,
-			Status:       errStatus,
-			ErrorCode:    errCode,
-			ErrorMessage: errMsg,
-			BytesIn:      len(prepared.fileBytes),
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			preset:    presetLabel,
+			status:    errStatus,
+			errorCode: errCode,
+			bytesIn:   len(fileBytes),
 		})
 		writeError(w, errStatus, errCode, errMsg, reqID)
 		return
 	}
 
-	var bytesOut int
-	for _, v := range res.Variants {
-		bytesOut += v.SizeBytes
-	}
-	s.logHTTPRequest(r, RequestMetric{
-		RequestID:  reqID,
-		AppID:      prepared.app.ID,
-		Preset:     prepared.presetLabel,
-		AssetID:    prepared.assetID,
-		PathPrefix: prepared.pathPrefix,
-		Status:     http.StatusOK,
-		ProcessMS:  res.ProcessMS,
-		UploadMS:   res.UploadMS,
-		TotalMS:    res.DurationMS,
-		BytesIn:    len(prepared.fileBytes),
-		BytesOut:   bytesOut,
-		Variants:   len(res.Variants),
+	s.logRequest(r, requestLog{
+		requestID: reqID,
+		preset:    presetLabel,
+		status:    http.StatusOK,
+		processMS: res.ProcessMS,
+		totalMS:   res.DurationMS,
+		bytesIn:   len(fileBytes),
+		variants:  len(res.Variants),
 	})
-	writeJSON(w, http.StatusOK, uploadResponse{
+
+	if len(res.Variants) == 1 && acceptsRawImage(r.Header.Get("Accept")) {
+		v := res.Variants[0]
+		w.Header().Set("Content-Type", v.ContentType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(v.Data)))
+		w.Header().Set("X-Image-Width", strconv.Itoa(v.Width))
+		w.Header().Set("X-Image-Height", strconv.Itoa(v.Height))
+		w.Header().Set("X-Image-Format", v.Format)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(v.Data)
+		return
+	}
+
+	outVariants := make([]inlineVariant, 0, len(res.Variants))
+	for _, v := range res.Variants {
+		outVariants = append(outVariants, inlineVariant{
+			Name:        v.Name,
+			Format:      v.Format,
+			Width:       v.Width,
+			Height:      v.Height,
+			SizeBytes:   v.SizeBytes,
+			ContentType: v.ContentType,
+			DataBase64:  base64.StdEncoding.EncodeToString(v.Data),
+		})
+	}
+
+	writeJSON(w, http.StatusOK, inlineResponse{
 		RequestID:  reqID,
-		AppID:      prepared.app.ID,
-		Preset:     prepared.presetLabel,
-		AssetID:    prepared.assetID,
+		Mode:       domain.OutputModeResponse,
+		Preset:     presetLabel,
+		DurationMS: res.DurationMS,
+		ProcessMS:  res.ProcessMS,
+		Source:     res.Source,
+		Variants:   outVariants,
+	})
+}
+
+func (s *Server) handleStorageOutput(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	reqID, presetLabel string,
+	preset domain.PresetConfig,
+	fields uploadFormFields,
+	fileBytes []byte,
+) {
+	res, err := s.pipeline.ProcessAndUpload(ctx, pipeline.UploadInput{
+		Target: pipeline.StorageTarget{
+			Bucket:        s.cfg.Output.Storage.Bucket,
+			Prefix:        s.cfg.Output.Storage.Prefix,
+			PublicBaseURL: s.cfg.Output.Storage.PublicBaseURL,
+		},
+		Preset:     preset,
+		AssetID:    fields.assetID,
+		PathPrefix: fields.pathPrefix,
+		Data:       fileBytes,
+	})
+	if err != nil {
+		errStatus, errCode, errMsg := mapPipelineError(err)
+		s.logRequest(r, requestLog{
+			requestID: reqID,
+			preset:    presetLabel,
+			status:    errStatus,
+			errorCode: errCode,
+			bytesIn:   len(fileBytes),
+		})
+		writeError(w, errStatus, errCode, errMsg, reqID)
+		return
+	}
+
+	s.logRequest(r, requestLog{
+		requestID: reqID,
+		preset:    presetLabel,
+		status:    http.StatusOK,
+		processMS: res.ProcessMS,
+		uploadMS:  res.UploadMS,
+		totalMS:   res.DurationMS,
+		bytesIn:   len(fileBytes),
+		variants:  len(res.Variants),
+	})
+	writeJSON(w, http.StatusOK, storageResponse{
+		RequestID:  reqID,
+		Mode:       domain.OutputModeStorage,
+		Preset:     presetLabel,
+		AssetID:    fields.assetID,
 		DurationMS: res.DurationMS,
 		Variants:   res.Variants,
 	})
 }
 
-func (s *Server) resolvePresetConfig(appID string, f uploadFormFields) (string, domain.PresetConfig, int, string, string) {
+func applyTokenConstraints(fields *uploadFormFields, claims *JWTClaims) (int, string, string) {
+	if claims == nil {
+		return 0, "", ""
+	}
+	if claims.Preset != "" {
+		if fields.hasDynamicFields() {
+			return http.StatusForbidden, "FORBIDDEN", "Signed token restricts request to a predefined preset"
+		}
+		if fields.preset == "" {
+			fields.preset = claims.Preset
+		} else if fields.preset != claims.Preset {
+			return http.StatusForbidden, "FORBIDDEN", "Requested preset does not match signed token restriction"
+		}
+	}
+	if claims.PathPrefix != "" {
+		if !config.ValidatePathPrefix(claims.PathPrefix) {
+			return http.StatusForbidden, "FORBIDDEN", "Signed token contains invalid path_prefix"
+		}
+		if fields.pathPrefix == "" {
+			fields.pathPrefix = claims.PathPrefix
+		} else if fields.pathPrefix != claims.PathPrefix {
+			return http.StatusForbidden, "FORBIDDEN", "Requested path_prefix does not match signed token restriction"
+		}
+	}
+	return 0, "", ""
+}
+
+func acceptsRawImage(acceptHeader string) bool {
+	if strings.TrimSpace(acceptHeader) == "" {
+		return false
+	}
+	for _, part := range strings.Split(acceptHeader, ",") {
+		mediaType, _, _ := strings.Cut(part, ";")
+		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+		if strings.HasPrefix(mediaType, "image/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) resolvePresetConfig(f uploadFormFields) (string, domain.PresetConfig, int, string, string) {
 	if f.preset != "" {
-		if f.variantsJSON != "" || f.keepOriginal != "" || f.hasSingleVariantFields() {
+		if f.hasDynamicFields() {
 			return f.preset, domain.PresetConfig{}, http.StatusBadRequest, "BAD_REQUEST", "Cannot combine preset with dynamic variant parameters"
 		}
-		preset, ok := s.cfgStore.GetPreset(appID, f.preset)
+		preset, ok := s.cfg.Presets[f.preset]
 		if !ok {
-			return f.preset, domain.PresetConfig{}, http.StatusNotFound, "PRESET_NOT_FOUND", "Preset not found for application"
+			return f.preset, domain.PresetConfig{}, http.StatusNotFound, "PRESET_NOT_FOUND", "Preset not found"
 		}
 		return f.preset, preset, 0, "", ""
+	}
+
+	if !s.cfg.AllowDynamicVariants {
+		return "", domain.PresetConfig{}, http.StatusForbidden, "DYNAMIC_VARIANTS_DISABLED", "Dynamic variant parameters are disabled; specify a configured preset"
 	}
 
 	keepOriginal, err := parseOptionalBool(f.keepOriginal)
@@ -326,7 +558,7 @@ func parseMultipartUpload(r *http.Request) (uploadFormFields, []byte, int, strin
 		return fields, nil, http.StatusBadRequest, "BAD_REQUEST", "Invalid asset_id format"
 	}
 
-	if fields.pathPrefix != "" && !isValidPathPrefix(fields.pathPrefix) {
+	if fields.pathPrefix != "" && !config.ValidatePathPrefix(fields.pathPrefix) {
 		return fields, nil, http.StatusBadRequest, "BAD_REQUEST", "Invalid path_prefix format"
 	}
 
@@ -339,19 +571,6 @@ func readLimitedField(r io.Reader, limit int64) (string, bool) {
 		return "", false
 	}
 	return string(b), true
-}
-
-func isValidPathPrefix(p string) bool {
-	if strings.ContainsRune(p, '\x00') || strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/") {
-		return false
-	}
-	segments := strings.Split(p, "/")
-	for _, seg := range segments {
-		if !segmentRe.MatchString(seg) {
-			return false
-		}
-	}
-	return true
 }
 
 func mapPipelineError(err error) (int, string, string) {

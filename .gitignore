@@ -2,13 +2,6 @@
 /bin/
 /dist/
 /server
-/studio/node_modules/
-/studio/dist/assets/
-/packages/sdk-ts/node_modules/
-/packages/sdk-ts/dist/
-/docs-site/node_modules/
-/docs-site/dist/
-/docs-site/.astro/
 *.exe
 *.dll
 *.so
@@ -17,14 +10,13 @@
 *.out
 coverage.txt
 
-# Local environment & secrets (never commit)
+# Local environment (never commit real buckets, domains, or secrets)
 .env
 .env.*
 !.env.sample
-config.local.yaml
-config.local.json
-*.local.yaml
-*.local.json
+
+# Test script outputs
+scripts/out.*
 
 # OS & editor files
 .DS_Store

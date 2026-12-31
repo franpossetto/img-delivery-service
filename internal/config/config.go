@@ -1,10 +1,12 @@
 package config
 
 import (
-	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"slices"
@@ -13,12 +15,14 @@ import (
 	"time"
 
 	"github.com/franpossetto/img-delivery-service/internal/domain"
-	"gopkg.in/yaml.v3"
 )
 
 const (
+	defaultPresetsPath   = "presets.json"
 	maxVariantsPerPreset = 8
 	maxVariantDimension  = 10_000
+	defaultRateLimitRPM  = 60
+	defaultRateLimitBrst = 15
 )
 
 var (
@@ -28,209 +32,401 @@ var (
 	validFmts = []string{"webp", "avif", "jpeg", "png"}
 )
 
-type Runtime struct {
+// Config holds the complete validated configuration for the service.
+type Config struct {
+	Runtime              RuntimeConfig
+	Auth                 AuthConfig
+	Output               OutputConfig
+	AllowDynamicVariants bool
+	Presets              map[string]domain.PresetConfig
+}
+
+// RuntimeConfig holds operational settings loaded from environment variables.
+type RuntimeConfig struct {
 	Port              string
 	LogLevel          string
 	VipsConcurrency   int
 	MaxConcurrentJobs int
 	MaxQueueWait      time.Duration
-	AllowedOrigins    []string
-	StorageDriver     string
-	SQLitePath        string
-	MasterKey         string
-	AdminToken        string
-	StudioEnabled     bool
 }
 
-type Store struct {
-	apps map[string]domain.AppConfig
-	keys []keyEntry
+// AuthConfig controls how incoming HTTP requests are authenticated and rate-limited.
+type AuthConfig struct {
+	Mode      string
+	Frontend  FrontendAuthConfig
+	Backend   BackendAuthConfig
+	RateLimit RateLimitConfig
 }
 
-type keyEntry struct {
-	hash  [32]byte
-	appID string
+// BackendAuthConfig configures static Bearer API key authentication for server-to-server callers.
+type BackendAuthConfig struct {
+	APIKeys []string
 }
 
-func LoadRuntimeFromEnv() (Runtime, error) {
-	vipsConc, err := envInt("VIPS_CONCURRENCY", 2)
+// FrontendAuthConfig configures browser-facing CORS and optional HS256 JWT verification.
+type FrontendAuthConfig struct {
+	AllowedOrigins     []string
+	RequireSignedToken bool
+	Issuer             string
+	SigningSecret      string
+}
+
+// RateLimitConfig controls per-client token bucket rate limiting.
+type RateLimitConfig struct {
+	RequestsPerMinute int
+	Burst             int
+}
+
+// OutputConfig controls whether processed images are returned in the HTTP response or uploaded to storage.
+type OutputConfig struct {
+	Mode    string
+	Storage StorageConfig
+}
+
+// StorageConfig defines S3-compatible connection settings, bucket, key prefix, and optional public CDN URL.
+type StorageConfig struct {
+	Bucket          string
+	Prefix          string
+	PublicBaseURL   string
+	Endpoint        string
+	Region          string
+	AccessKeyID     string
+	SecretAccessKey string
+}
+
+// DefaultPresets returns a fresh copy of the built-in default preset used when presets.json is absent.
+func DefaultPresets() map[string]domain.PresetConfig {
+	return map[string]domain.PresetConfig{
+		"default": {
+			KeepOriginal: false,
+			Variants: []domain.VariantSpec{
+				{
+					Name:    "thumb",
+					Width:   400,
+					Height:  400,
+					Fit:     "cover",
+					Gravity: "smart",
+					Format:  "webp",
+					Quality: 80,
+				},
+				{
+					Name:    "large",
+					Width:   1200,
+					Height:  1200,
+					Fit:     "inside",
+					Format:  "avif",
+					Quality: 75,
+				},
+			},
+		},
+	}
+}
+
+// LoadDotEnv loads KEY=VALUE pairs from a local .env file into the process environment.
+// Existing OS environment variables are never overwritten. Missing files are ignored.
+func LoadDotEnv(path string) error {
+	f, err := os.Open(path)
 	if err != nil {
-		return Runtime{}, err
-	}
-	maxJobs, err := envInt("MAX_CONCURRENT_JOBS", 3)
-	if err != nil {
-		return Runtime{}, err
-	}
-	queueWait, err := envDuration("MAX_QUEUE_WAIT", 5*time.Second)
-	if err != nil {
-		return Runtime{}, err
-	}
-	studioEnabled, err := envBool("STUDIO_ENABLED", false)
-	if err != nil {
-		return Runtime{}, err
-	}
-
-	return Runtime{
-		Port:              envString("PORT", "8080"),
-		LogLevel:          strings.ToLower(envString("LOG_LEVEL", "info")),
-		VipsConcurrency:   vipsConc,
-		MaxConcurrentJobs: maxJobs,
-		MaxQueueWait:      queueWait,
-		AllowedOrigins:    envCSV("ALLOWED_ORIGINS"),
-		StorageDriver:     strings.ToLower(envString("STORAGE_DRIVER", "env")),
-		SQLitePath:        envString("SQLITE_PATH", "/data/img-delivery.db"),
-		MasterKey:         strings.TrimSpace(os.Getenv("MASTER_KEY")),
-		AdminToken:        firstNonEmptyEnv("ADMIN_TOKEN", "STUDIO_ADMIN_TOKEN"),
-		StudioEnabled:     studioEnabled,
-	}, nil
-}
-
-func firstNonEmptyEnv(keys ...string) string {
-	for _, k := range keys {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return v
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
+		return fmt.Errorf("%w: open %q: %v", domain.ErrInvalidConfig, path, err)
 	}
-	return ""
-}
+	defer func() { _ = f.Close() }()
 
-func envCSV(key string) []string {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return nil
-	}
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			out = append(out, trimmed)
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+
+	lineNum := 0
+	for scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
-	}
-	return out
-}
-
-func LoadStoreFromEnv() (*Store, error) {
-	raw := strings.TrimSpace(os.Getenv("APP_CONFIG"))
-	if raw == "" {
-		return nil, fmt.Errorf("%w: APP_CONFIG is required", domain.ErrInvalidConfig)
-	}
-	return ParseStore([]byte(raw))
-}
-
-func ParseStore(raw []byte) (*Store, error) {
-	data := decodeConfigBytes(raw)
-
-	var doc struct {
-		Apps map[string]domain.AppConfig `yaml:"apps"`
-	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("%w: parse APP_CONFIG: %v", domain.ErrInvalidConfig, err)
-	}
-	if len(doc.Apps) == 0 {
-		return nil, fmt.Errorf("%w: apps must not be empty", domain.ErrInvalidConfig)
-	}
-
-	store := &Store{apps: make(map[string]domain.AppConfig, len(doc.Apps))}
-	seenHashes := make(map[[32]byte]string)
-	for appID, app := range doc.Apps {
-		if !segmentRe.MatchString(appID) {
-			return nil, fmt.Errorf("%w: invalid app id %q", domain.ErrInvalidConfig, appID)
+		line = strings.TrimPrefix(line, "export ")
+		key, rawVal, ok := strings.Cut(line, "=")
+		if !ok {
+			return fmt.Errorf("%w: %s:%d: expected KEY=VALUE", domain.ErrInvalidConfig, path, lineNum)
 		}
-		app.ID = appID
-
-		hashes, err := validateApp(&app)
-		if err != nil {
-			return nil, fmt.Errorf("%w: app %q: %v", domain.ErrInvalidConfig, appID, err)
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return fmt.Errorf("%w: %s:%d: empty variable name", domain.ErrInvalidConfig, path, lineNum)
 		}
-		for _, h := range hashes {
-			if prevApp, exists := seenHashes[h]; exists {
-				return nil, fmt.Errorf("%w: duplicate api_key_hash in app %q (already used by %q)", domain.ErrInvalidConfig, appID, prevApp)
+		val := parseDotEnvValue(strings.TrimSpace(rawVal))
+		if _, exists := os.LookupEnv(key); !exists {
+			if err := os.Setenv(key, val); err != nil {
+				return fmt.Errorf("%w: set %s: %v", domain.ErrInvalidConfig, key, err)
 			}
-			seenHashes[h] = appID
-			store.keys = append(store.keys, keyEntry{hash: h, appID: appID})
-		}
-		store.apps[appID] = app
-	}
-
-	return store, nil
-}
-
-func (s *Store) ResolveAppByKeyHash(hash [32]byte) (domain.AppConfig, bool) {
-	for _, entry := range s.keys {
-		if subtle.ConstantTimeCompare(entry.hash[:], hash[:]) == 1 {
-			app, ok := s.apps[entry.appID]
-			return app, ok
 		}
 	}
-	return domain.AppConfig{}, false
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("%w: read %q: %v", domain.ErrInvalidConfig, path, err)
+	}
+	return nil
 }
 
-func (s *Store) GetPreset(appID, presetName string) (domain.PresetConfig, bool) {
-	app, ok := s.apps[appID]
-	if !ok {
-		return domain.PresetConfig{}, false
+func parseDotEnvValue(raw string) string {
+	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
+		return raw[1 : len(raw)-1]
 	}
-	preset, ok := app.Presets[presetName]
-	return preset, ok
-}
-
-func decodeConfigBytes(raw []byte) []byte {
-	trimmed := strings.TrimSpace(string(raw))
-	if strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, ":") {
-		return []byte(trimmed)
-	}
-	if decoded, err := base64.StdEncoding.DecodeString(trimmed); err == nil {
-		return decoded
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		inner := raw[1 : len(raw)-1]
+		var b strings.Builder
+		b.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) {
+				i++
+				switch inner[i] {
+				case 'n':
+					b.WriteByte('\n')
+				case 'r':
+					b.WriteByte('\r')
+				case 't':
+					b.WriteByte('\t')
+				case '"':
+					b.WriteByte('"')
+				case '\\':
+					b.WriteByte('\\')
+				default:
+					b.WriteByte('\\')
+					b.WriteByte(inner[i])
+				}
+				continue
+			}
+			b.WriteByte(inner[i])
+		}
+		return b.String()
 	}
 	return raw
 }
 
-func validateApp(app *domain.AppConfig) ([][32]byte, error) {
-	if len(app.APIKeyHashes) == 0 || len(app.APIKeyHashes) > 2 {
-		return nil, fmt.Errorf("api_key_hashes must have 1 or 2 entries")
-	}
-
-	hashes := make([][32]byte, 0, len(app.APIKeyHashes))
-	for _, h := range app.APIKeyHashes {
-		decoded, err := hex.DecodeString(strings.TrimSpace(h))
-		if err != nil || len(decoded) != 32 {
-			return nil, fmt.Errorf("api_key_hashes entries must be 64-char sha256 hex")
-		}
-		var sum [32]byte
-		copy(sum[:], decoded)
-		hashes = append(hashes, sum)
-	}
-
-	if strings.TrimSpace(app.Storage.Bucket) == "" {
-		return nil, fmt.Errorf("storage.bucket is required")
-	}
-	if !segmentRe.MatchString(app.Storage.Prefix) {
-		return nil, fmt.Errorf("storage.prefix %q must match %s", app.Storage.Prefix, segmentRe.String())
-	}
-
-	for name, preset := range app.Presets {
-		if !segmentRe.MatchString(name) {
-			return nil, fmt.Errorf("invalid preset name %q", name)
-		}
-		if err := validatePreset(preset); err != nil {
-			return nil, fmt.Errorf("preset %q: %w", name, err)
-		}
-	}
-	return hashes, nil
+// Load parses and validates the complete service configuration from OS environment variables
+// and the presets.json file in the working directory (falling back to DefaultPresets if absent).
+func Load() (Config, error) {
+	return LoadWithPresetsPath(defaultPresetsPath)
 }
 
-// ValidateSegment checks that s is a safe path/identifier segment.
+// LoadWithPresetsPath loads environment variables and reads presets from the given JSON file path.
+// If the file does not exist, DefaultPresets is used.
+func LoadWithPresetsPath(presetsPath string) (Config, error) {
+	rawPresets, err := os.ReadFile(presetsPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Config{}, fmt.Errorf("%w: read %q: %v", domain.ErrInvalidConfig, presetsPath, err)
+	}
+	return ParseEnv(os.Getenv, rawPresets)
+}
+
+// LoadRuntimeFromEnv parses operational runtime settings from OS environment variables.
+func LoadRuntimeFromEnv() (RuntimeConfig, error) {
+	return parseRuntimeEnv(os.Getenv)
+}
+
+// ParseEnv parses and validates the complete service configuration using the supplied env lookup
+// function and raw presets.json bytes (nil or empty falls back to DefaultPresets).
+func ParseEnv(getenv func(string) string, rawPresets []byte) (Config, error) {
+	runtimeCfg, err := parseRuntimeEnv(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+
+	authMode := strings.ToLower(envString(getenv, "AUTH_MODE", domain.AuthModeNone))
+	origins := parseCSV(getenv("AUTH_ALLOWED_ORIGINS"))
+	apiKeys := parseCSV(getenv("AUTH_API_KEY"))
+
+	defaultRequireSigned := authMode == domain.AuthModeFrontend
+	requireSigned, err := envBool(getenv, "AUTH_REQUIRE_SIGNED_TOKEN", defaultRequireSigned)
+	if err != nil {
+		return Config{}, err
+	}
+
+	rpm, err := envNonNegativeInt(getenv, "RATE_LIMIT_RPM", defaultRateLimitRPM)
+	if err != nil {
+		return Config{}, err
+	}
+	burst, err := envNonNegativeInt(getenv, "RATE_LIMIT_BURST", defaultRateLimitBrst)
+	if err != nil {
+		return Config{}, err
+	}
+
+	outputMode := strings.ToLower(envString(getenv, "OUTPUT_MODE", domain.OutputModeResponse))
+	allowDynamic, err := envBool(getenv, "ALLOW_DYNAMIC_VARIANTS", true)
+	if err != nil {
+		return Config{}, err
+	}
+
+	presets, err := parsePresetsJSON(rawPresets)
+	if err != nil {
+		return Config{}, err
+	}
+
+	cfg := Config{
+		Runtime: runtimeCfg,
+		Auth: AuthConfig{
+			Mode: authMode,
+			Frontend: FrontendAuthConfig{
+				AllowedOrigins:     origins,
+				RequireSignedToken: requireSigned,
+				Issuer:             strings.TrimSpace(getenv("AUTH_JWT_ISSUER")),
+				SigningSecret:      strings.TrimSpace(getenv("AUTH_SIGNING_SECRET")),
+			},
+			Backend: BackendAuthConfig{
+				APIKeys: apiKeys,
+			},
+			RateLimit: RateLimitConfig{
+				RequestsPerMinute: rpm,
+				Burst:             burst,
+			},
+		},
+		Output: OutputConfig{
+			Mode: outputMode,
+			Storage: StorageConfig{
+				Bucket:          strings.TrimSpace(getenv("STORAGE_BUCKET")),
+				Prefix:          strings.TrimSpace(getenv("STORAGE_PREFIX")),
+				PublicBaseURL:   strings.TrimSpace(getenv("STORAGE_PUBLIC_URL")),
+				Endpoint:        strings.TrimSpace(getenv("STORAGE_ENDPOINT")),
+				Region:          envString(getenv, "STORAGE_REGION", "auto"),
+				AccessKeyID:     strings.TrimSpace(getenv("STORAGE_ACCESS_KEY_ID")),
+				SecretAccessKey: strings.TrimSpace(getenv("STORAGE_SECRET_ACCESS_KEY")),
+			},
+		},
+		AllowDynamicVariants: allowDynamic,
+		Presets:              presets,
+	}
+
+	if err := validate(cfg); err != nil {
+		return Config{}, fmt.Errorf("%w: %v", domain.ErrInvalidConfig, err)
+	}
+	return cfg, nil
+}
+
+func parseRuntimeEnv(getenv func(string) string) (RuntimeConfig, error) {
+	vipsConc, err := envPositiveInt(getenv, "VIPS_CONCURRENCY", 2)
+	if err != nil {
+		return RuntimeConfig{}, err
+	}
+	maxJobs, err := envPositiveInt(getenv, "MAX_CONCURRENT_JOBS", 3)
+	if err != nil {
+		return RuntimeConfig{}, err
+	}
+	queueWait, err := envPositiveDuration(getenv, "MAX_QUEUE_WAIT", 5*time.Second)
+	if err != nil {
+		return RuntimeConfig{}, err
+	}
+
+	return RuntimeConfig{
+		Port:              envString(getenv, "PORT", "8080"),
+		LogLevel:          strings.ToLower(envString(getenv, "LOG_LEVEL", "info")),
+		VipsConcurrency:   vipsConc,
+		MaxConcurrentJobs: maxJobs,
+		MaxQueueWait:      queueWait,
+	}, nil
+}
+
+func parsePresetsJSON(raw []byte) (map[string]domain.PresetConfig, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return DefaultPresets(), nil
+	}
+
+	var presets map[string]domain.PresetConfig
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&presets); err != nil {
+		return nil, fmt.Errorf("%w: parse presets.json: %v", domain.ErrInvalidConfig, err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: parse presets.json: unexpected trailing content", domain.ErrInvalidConfig)
+	}
+	if presets == nil {
+		return map[string]domain.PresetConfig{}, nil
+	}
+	return presets, nil
+}
+
+func validate(cfg Config) error {
+	switch cfg.Auth.Mode {
+	case domain.AuthModeNone:
+		// Open mode for local testing or trusted private networks.
+	case domain.AuthModeFrontend:
+		if len(cfg.Auth.Frontend.AllowedOrigins) == 0 {
+			return fmt.Errorf("AUTH_ALLOWED_ORIGINS is required when AUTH_MODE is %q", domain.AuthModeFrontend)
+		}
+		if cfg.Auth.Frontend.RequireSignedToken && cfg.Auth.Frontend.SigningSecret == "" {
+			return fmt.Errorf("AUTH_SIGNING_SECRET is required when AUTH_MODE is %q and AUTH_REQUIRE_SIGNED_TOKEN is true (or set AUTH_REQUIRE_SIGNED_TOKEN=false)", domain.AuthModeFrontend)
+		}
+	case domain.AuthModeBackend:
+		if len(cfg.Auth.Backend.APIKeys) == 0 {
+			return fmt.Errorf("AUTH_API_KEY is required when AUTH_MODE is %q", domain.AuthModeBackend)
+		}
+	default:
+		return fmt.Errorf("unsupported AUTH_MODE %q; allowed: %s, %s, %s", cfg.Auth.Mode, domain.AuthModeNone, domain.AuthModeFrontend, domain.AuthModeBackend)
+	}
+
+	if cfg.Auth.RateLimit.RequestsPerMinute < 0 || cfg.Auth.RateLimit.Burst < 0 {
+		return fmt.Errorf("RATE_LIMIT_RPM and RATE_LIMIT_BURST must be non-negative")
+	}
+
+	switch cfg.Output.Mode {
+	case domain.OutputModeResponse:
+		// No storage config required.
+	case domain.OutputModeStorage:
+		if cfg.Output.Storage.Bucket == "" {
+			return fmt.Errorf("STORAGE_BUCKET is required when OUTPUT_MODE is %q", domain.OutputModeStorage)
+		}
+		if cfg.Output.Storage.AccessKeyID == "" {
+			return fmt.Errorf("STORAGE_ACCESS_KEY_ID is required when OUTPUT_MODE is %q", domain.OutputModeStorage)
+		}
+		if cfg.Output.Storage.SecretAccessKey == "" {
+			return fmt.Errorf("STORAGE_SECRET_ACCESS_KEY is required when OUTPUT_MODE is %q", domain.OutputModeStorage)
+		}
+		if cfg.Output.Storage.Prefix != "" && !ValidatePathPrefix(cfg.Output.Storage.Prefix) {
+			return fmt.Errorf("STORAGE_PREFIX %q contains invalid segments", cfg.Output.Storage.Prefix)
+		}
+	default:
+		return fmt.Errorf("unsupported OUTPUT_MODE %q; allowed: %s, %s", cfg.Output.Mode, domain.OutputModeResponse, domain.OutputModeStorage)
+	}
+
+	for name, preset := range cfg.Presets {
+		if !ValidateSegment(name) {
+			return fmt.Errorf("invalid preset name %q", name)
+		}
+		if err := ValidatePreset(preset); err != nil {
+			return fmt.Errorf("preset %q: %w", name, err)
+		}
+	}
+
+	if !cfg.AllowDynamicVariants && len(cfg.Presets) == 0 {
+		return fmt.Errorf("at least one preset is required when ALLOW_DYNAMIC_VARIANTS is false")
+	}
+
+	return nil
+}
+
+// ValidateSegment checks that s is a safe path or identifier segment.
 func ValidateSegment(s string) bool {
 	return segmentRe.MatchString(s)
 }
 
-// ValidatePreset validates a preset configuration.
-func ValidatePreset(p domain.PresetConfig) error {
-	return validateVariants(p.Variants)
+// ValidatePathPrefix checks that p is a slash-delimited sequence of safe segments without leading/trailing slashes.
+func ValidatePathPrefix(p string) bool {
+	if p == "" || strings.ContainsRune(p, '\x00') || strings.HasPrefix(p, "/") || strings.HasSuffix(p, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if !segmentRe.MatchString(seg) {
+			return false
+		}
+	}
+	return true
 }
 
-func validatePreset(p domain.PresetConfig) error {
-	return ValidatePreset(p)
+// ValidatePreset validates a preset configuration.
+func ValidatePreset(p domain.PresetConfig) error {
+	if len(p.Variants) == 0 && p.KeepOriginal {
+		return nil
+	}
+	return validateVariants(p.Variants)
 }
 
 // ValidateDynamicVariants validates request-supplied variant specs.
@@ -298,15 +494,41 @@ func validateEffort(name, format string, effort *int) error {
 	return nil
 }
 
-func envString(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+func parseCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func envString(getenv func(string) string, key, fallback string) string {
+	if v := strings.TrimSpace(getenv(key)); v != "" {
 		return v
 	}
 	return fallback
 }
 
-func envInt(key string, fallback int) (int, error) {
-	v := strings.TrimSpace(os.Getenv(key))
+func envBool(getenv func(string) string, key string, fallback bool) (bool, error) {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%w: %s must be a boolean (true or false)", domain.ErrInvalidConfig, key)
+	}
+	return b, nil
+}
+
+func envPositiveInt(getenv func(string) string, key string, fallback int) (int, error) {
+	v := strings.TrimSpace(getenv(key))
 	if v == "" {
 		return fallback, nil
 	}
@@ -317,8 +539,20 @@ func envInt(key string, fallback int) (int, error) {
 	return n, nil
 }
 
-func envDuration(key string, fallback time.Duration) (time.Duration, error) {
-	v := strings.TrimSpace(os.Getenv(key))
+func envNonNegativeInt(getenv func(string) string, key string, fallback int) (int, error) {
+	v := strings.TrimSpace(getenv(key))
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%w: %s must be a non-negative integer", domain.ErrInvalidConfig, key)
+	}
+	return n, nil
+}
+
+func envPositiveDuration(getenv func(string) string, key string, fallback time.Duration) (time.Duration, error) {
+	v := strings.TrimSpace(getenv(key))
 	if v == "" {
 		return fallback, nil
 	}
@@ -327,16 +561,4 @@ func envDuration(key string, fallback time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%w: %s must be a positive duration", domain.ErrInvalidConfig, key)
 	}
 	return d, nil
-}
-
-func envBool(key string, fallback bool) (bool, error) {
-	v := strings.TrimSpace(os.Getenv(key))
-	if v == "" {
-		return fallback, nil
-	}
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-		return false, fmt.Errorf("%w: %s must be a boolean", domain.ErrInvalidConfig, key)
-	}
-	return b, nil
 }
